@@ -104,7 +104,7 @@ Estado: ${quote.status}
 Mejoras: ${
     quote.selectedUpgrades && Object.keys(quote.selectedUpgrades).length
       ? Object.entries(quote.selectedUpgrades)
-          .map(([id, code]) => `${id}=${code}`)
+          .map(([id, code]) => `${id}=${Array.isArray(code) ? code.join("+") : code}`)
           .join(", ")
       : quote.turkeyUpgrade || quote.italiaUpgrade || quote.granTourUpgrade
         ? `turquia=${quote.turkeyUpgrade || "—"} italia=${quote.italiaUpgrade || "—"} grantour=${quote.granTourUpgrade || "—"}`

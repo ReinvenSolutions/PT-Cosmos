@@ -33,18 +33,29 @@ export function readQuoteDraftFromSession(): CosmosScreenContext["quoteDraft"] {
       minPayment?: unknown;
       customFilename?: unknown;
       selectedUpgrades?: unknown;
+      transatlanticEnabled?: unknown;
     };
     const planIds = Array.isArray(parsed.destinations)
       ? parsed.destinations.filter((id): id is string => typeof id === "string" && UUID_RE.test(id))
       : undefined;
-    const selectedUpgrades =
-      parsed.selectedUpgrades && typeof parsed.selectedUpgrades === "object" && !Array.isArray(parsed.selectedUpgrades)
-        ? Object.fromEntries(
-            Object.entries(parsed.selectedUpgrades as Record<string, unknown>).filter(
-              (entry): entry is [string, string] => UUID_RE.test(entry[0]) && typeof entry[1] === "string"
-            )
-          )
-        : undefined;
+    const selectedEntries: Array<[string, string | string[]]> = [];
+    if (
+      parsed.selectedUpgrades &&
+      typeof parsed.selectedUpgrades === "object" &&
+      !Array.isArray(parsed.selectedUpgrades)
+    ) {
+      for (const [planId, value] of Object.entries(parsed.selectedUpgrades as Record<string, unknown>)) {
+        if (!UUID_RE.test(planId)) continue;
+        if (typeof value === "string" && value.trim()) {
+          selectedEntries.push([planId, value.trim()]);
+          continue;
+        }
+        if (!Array.isArray(value)) continue;
+        const codes = value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+        if (codes.length) selectedEntries.push([planId, codes]);
+      }
+    }
+    const selectedUpgrades = selectedEntries.length ? Object.fromEntries(selectedEntries) : undefined;
     return {
       planIds,
       startDate: typeof parsed.startDate === "string" ? parsed.startDate : undefined,
@@ -59,6 +70,7 @@ export function readQuoteDraftFromSession(): CosmosScreenContext["quoteDraft"] {
       minPayment: asText(parsed.minPayment),
       customFilename: asText(parsed.customFilename),
       selectedUpgrades,
+      transatlanticEnabled: typeof parsed.transatlanticEnabled === "boolean" ? parsed.transatlanticEnabled : undefined,
     };
   } catch {
     return undefined;

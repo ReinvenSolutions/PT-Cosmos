@@ -97,6 +97,7 @@ export class QuoteService {
         : null,
       finalPriceCurrency: data.finalPriceCurrency || "USD",
       taxesAndFees: data.taxesAndFees ?? null,
+      transatlanticExtraDay: data.transatlanticExtraDay ?? false,
       status: "draft" as const,
     };
 
@@ -260,6 +261,9 @@ export class QuoteService {
     }
     if (data.taxesAndFees !== undefined) {
       quoteData.taxesAndFees = data.taxesAndFees ?? null;
+    }
+    if (data.transatlanticExtraDay !== undefined) {
+      quoteData.transatlanticExtraDay = data.transatlanticExtraDay ?? false;
     }
 
     const quote = await storage.updateQuote(

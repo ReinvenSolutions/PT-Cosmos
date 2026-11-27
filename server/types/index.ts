@@ -33,7 +33,7 @@ export interface CreateQuoteInput {
   turkeyUpgrade?: string | null;
   italiaUpgrade?: string | null;
   granTourUpgrade?: string | null;
-  selectedUpgrades?: Record<string, string> | null;
+  selectedUpgrades?: Record<string, string | string[]> | null;
   trm?: number | string | null;
   customFilename?: string | null;
   minPayment?: number | string | null;
@@ -42,6 +42,8 @@ export interface CreateQuoteInput {
   finalPriceCOP?: number | string | null;
   finalPriceCurrency?: string;
   taxesAndFees?: QuoteFeesConfig | null;
+  /** true solo si la fecha elegida es el día del avión, anterior a la salida oficial. */
+  transatlanticExtraDay?: boolean | null;
 }
 
 export interface PublicQuotePdfInput {
@@ -78,6 +80,7 @@ export interface PublicQuotePdfInput {
   customFilename?: string;
   minPayment?: number | string | null;
   minPaymentCOP?: number | string | null;
+  transatlanticExtraDay?: boolean | null;
 }
 
 export interface DestinationWithDetails extends Destination {

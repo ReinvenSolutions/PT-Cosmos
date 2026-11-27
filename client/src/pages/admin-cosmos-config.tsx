@@ -24,12 +24,14 @@ import {
 } from "lucide-react";
 import { CosmosSessionsPanel } from "@/components/cosmos-sessions-panel";
 import { CosmosStrategicContextsPanel } from "@/components/cosmos-strategic-contexts";
+import { CosmosAssistantRulesPanel } from "@/components/cosmos-assistant-rules";
 import {
   COSMOS_TTS_VOICE_OPTIONS,
   DEFAULT_COSMOS_ASSISTANT_CONFIG,
   type CosmosAssistantConfigResponse,
   type CosmosTtsVoice,
 } from "@shared/cosmosAssistantConfig";
+import type { CosmosRevisionSummary } from "@shared/cosmosKnowledgeArchive";
 
 const FIELD_LIMITS = {
   identity: 2000,
@@ -65,6 +67,10 @@ export default function AdminCosmosConfig() {
     queryKey: ["/api/admin/cosmos-config"],
   });
 
+  const { data: revisions = [] } = useQuery<CosmosRevisionSummary[]>({
+    queryKey: ["/api/admin/cosmos-config-revisions"],
+  });
+
   useEffect(() => {
     if (!data || dirty) return;
     setForm({
@@ -87,6 +93,7 @@ export default function AdminCosmosConfig() {
     onSuccess: (saved) => {
       queryClient.setQueryData(["/api/admin/cosmos-config"], saved);
       setDirty(false);
+      void queryClient.invalidateQueries({ queryKey: ["/api/admin/cosmos-config-revisions"] });
       toast({
         title: "Configuración guardada",
         description: "Cosmos usará estos ajustes en las próximas conversaciones.",
@@ -94,6 +101,32 @@ export default function AdminCosmosConfig() {
     },
     onError: (e: Error) => {
       toast({ title: "Error al guardar", description: e.message, variant: "destructive" });
+    },
+  });
+
+  const restoreRevision = useMutation({
+    mutationFn: async (id: string) => {
+      const res = await apiRequest("POST", `/api/admin/cosmos-revisions/${id}/restore`);
+      return res.json() as Promise<{ scope: "config"; config: CosmosAssistantConfigResponse }>;
+    },
+    onSuccess: (saved) => {
+      queryClient.setQueryData(["/api/admin/cosmos-config"], saved.config);
+      setForm({
+        identity: saved.config.identity,
+        personality: saved.config.personality,
+        userGreetingHint: saved.config.userGreetingHint,
+        rules: saved.config.rules,
+        strategicContext: saved.config.strategicContext,
+        temperature: saved.config.temperature,
+        maxTokens: saved.config.maxTokens,
+        voice: saved.config.voice ?? DEFAULT_COSMOS_ASSISTANT_CONFIG.voice,
+      });
+      setDirty(false);
+      void queryClient.invalidateQueries({ queryKey: ["/api/admin/cosmos-config-revisions"] });
+      toast({ title: "Versión restaurada", description: "Cosmos ya usa esa personalidad y esas reglas." });
+    },
+    onError: (e: Error) => {
+      toast({ title: "No se pudo restaurar", description: e.message, variant: "destructive" });
     },
   });
 
@@ -129,11 +162,15 @@ export default function AdminCosmosConfig() {
   };
 
   const handleRestoreDefaults = () => {
+    const ok = window.confirm(
+      "¿Cargar los textos de fábrica en el formulario? No cambian en Cosmos hasta que guardes. Al guardar, la versión actual queda en el historial."
+    );
+    if (!ok) return;
     setForm({ ...DEFAULT_COSMOS_ASSISTANT_CONFIG });
     setDirty(true);
     toast({
       title: "Valores por defecto cargados",
-      description: "Guarda los cambios para aplicarlos en producción.",
+      description: "Guarda los cambios para aplicarlos. La versión anterior se conserva.",
     });
   };
 
@@ -275,37 +312,52 @@ export default function AdminCosmosConfig() {
                   </p>
                   <FieldCounter value={form.userGreetingHint} max={FIELD_LIMITS.userGreetingHint} />
                 </div>
+                {revisions.length > 0 ? (
+                  <div className="space-y-2 rounded-lg border bg-muted/30 p-3">
+                    <p className="text-xs font-medium text-muted-foreground">Versiones anteriores de identidad y tono</p>
+                    <ul className="space-y-1">
+                      {revisions.map((revision) => (
+                        <li key={revision.id} className="flex items-center justify-between gap-3">
+                          <span className="text-xs text-muted-foreground">
+                            {new Date(revision.createdAt).toLocaleString("es-CO", {
+                              dateStyle: "medium",
+                              timeStyle: "short",
+                            })}
+                          </span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={restoreRevision.isPending}
+                            onClick={() => {
+                              const ok = window.confirm(
+                                "¿Volver a esta versión de identidad y tono? La actual se conserva en el historial."
+                              );
+                              if (!ok) return;
+                              restoreRevision.mutate(revision.id);
+                            }}
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            Restaurar
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
               </CardContent>
             </Card>
           </TabsContent>
 
-          <TabsContent value="instructions" className="mt-0 space-y-6">
-            <Card>
-              <CardHeader>
-                <CardTitle>Reglas de comportamiento</CardTitle>
-                <CardDescription>
-                  Lista numerada de reglas que Cosmos debe seguir en cada respuesta. Usa{" "}
-                  <code className="rounded bg-muted px-1">{"{{cardCommissionPercent}}"}</code> para la comisión
-                  de tarjeta Davivienda.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-2">
-                <Textarea
-                  value={form.rules}
-                  onChange={(e) => updateField("rules", e.target.value)}
-                  rows={18}
-                  className="min-h-[280px] resize-y font-mono text-sm leading-relaxed"
-                />
-                <FieldCounter value={form.rules} max={FIELD_LIMITS.rules} />
-              </CardContent>
-            </Card>
+          <TabsContent value="instructions" className="mt-0">
+            <CosmosAssistantRulesPanel />
           </TabsContent>
 
           <TabsContent value="contexts" className="mt-0 space-y-3">
             <div>
               <h2 className="text-base font-semibold">Contextos estratégicos</h2>
               <p className="text-sm text-muted-foreground">
-                Cada contexto es un destino o una actividad. Cosmos usa el que coincide con la pregunta o con el plan vinculado.
+                Cada contexto es un destino o una actividad. Cosmos usa el que coincide con la pregunta. Si lo quitas o lo reescribes, la versión anterior queda guardada.
               </p>
             </div>
             <CosmosStrategicContextsPanel />

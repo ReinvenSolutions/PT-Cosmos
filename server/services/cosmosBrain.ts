@@ -90,12 +90,15 @@ export function buildCosmosSystemPrompt(opts: {
   knowledge: string;
   config: CosmosAssistantConfig;
   channel?: CosmosChannel;
+  teamRules?: string;
 }): string {
   const firstName = cosmosDisplayName(opts.user);
   const roleLabel = cosmosRoleLabel(opts.user.role);
   const identity = applyCosmosConfigTemplates(opts.config.identity);
   const personality = applyCosmosConfigTemplates(opts.config.personality);
-  const rules = applyCosmosConfigTemplates(opts.config.rules);
+  const rules = applyCosmosConfigTemplates(
+    opts.teamRules !== undefined ? opts.teamRules : opts.config.rules
+  );
   const greeting = buildCosmosUserGreetingLine(firstName, roleLabel, opts.config.userGreetingHint);
   const channelNote =
     opts.channel === "voice" || opts.channel === "sip" ? `\n${VOICE_INSTRUCTIONS}\n` : "";

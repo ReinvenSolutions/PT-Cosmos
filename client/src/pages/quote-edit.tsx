@@ -13,6 +13,16 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { formatUSD, formatDate } from "@shared/schema";
 import { effectiveTrmFromBase, TRM_EFFECTIVE_SURCHARGE_COP } from "@shared/trm";
+import {
+  ensureUniqueUpgradeCodes,
+  isTurkeyEsencialName,
+  isUpgradeSelected,
+  readUpgradeCodes,
+  selectedUpgradeCost,
+  toggleUpgradeCode,
+  upgradesForPlan,
+  writeUpgradeCodes,
+} from "@shared/cosmosQuoteUpgrades";
 
 interface Client {
   id: string;
@@ -59,6 +69,7 @@ interface Quote {
   returnHoldBaggage: boolean | null;
   turkeyUpgrade: string | null;
   italiaUpgrade: string | null;
+  selectedUpgrades?: Record<string, string | string[]> | null;
   trm: string | null;
   customFilename: string | null;
   minPayment: string | null;
@@ -90,8 +101,8 @@ export default function QuoteEdit() {
   const [outboundHoldBaggage, setOutboundHoldBaggage] = useState(false);
   const [returnCabinBaggage, setReturnCabinBaggage] = useState(false);
   const [returnHoldBaggage, setReturnHoldBaggage] = useState(false);
-  const [turkeyUpgrade, setTurkeyUpgrade] = useState<string>("");
-  const [italiaUpgrade, setItaliaUpgrade] = useState<string>("");
+  const [turkeyUpgrade, setTurkeyUpgrade] = useState<string[]>([]);
+  const [italiaUpgrade, setItaliaUpgrade] = useState<string[]>([]);
   
   // New fields state
   const [quoteInCop, setQuoteInCop] = useState(false);
@@ -146,8 +157,11 @@ export default function QuoteEdit() {
       setOutboundHoldBaggage(quote.outboundHoldBaggage ?? false);
       setReturnCabinBaggage(quote.returnCabinBaggage ?? false);
       setReturnHoldBaggage(quote.returnHoldBaggage ?? false);
-      setTurkeyUpgrade(quote.turkeyUpgrade || "");
-      setItaliaUpgrade(quote.italiaUpgrade || "");
+      const selected = quote.selectedUpgrades ?? {};
+      const turkey = quote.destinations.find((qd) => isTurkeyEsencialName(qd.destination.name));
+      const italia = quote.destinations.find((qd) => qd.destination.name === "Italia Turística - Euro Express");
+      setTurkeyUpgrade(readUpgradeCodes(turkey ? selected[turkey.destinationId] ?? quote.turkeyUpgrade : quote.turkeyUpgrade));
+      setItaliaUpgrade(readUpgradeCodes(italia ? selected[italia.destinationId] ?? quote.italiaUpgrade : quote.italiaUpgrade));
       
       // Set new fields
       const savedTrm = quote.trm ? parseFloat(quote.trm) : 0;
@@ -276,25 +290,23 @@ export default function QuoteEdit() {
     }
   };
 
-  const hasTurkeyEsencial = quote?.destinations.some(qd => qd.destination.name === "Turquía Esencial") || false;
-  
+  const turkeyDestination = quote?.destinations.find((qd) => isTurkeyEsencialName(qd.destination.name))?.destination;
+  const hasTurkeyEsencial = !!turkeyDestination;
+  const turkeyUpgrades = turkeyDestination
+    ? ensureUniqueUpgradeCodes(
+        upgradesForPlan({ name: turkeyDestination.name, upgrades: turkeyDestination.upgrades ?? null }),
+      )
+    : [];
+
   const hasItaliaTuristica = quote?.destinations.some(qd => qd.destination.name === "Italia Turística - Euro Express") || false;
   const italiaDestination = quote?.destinations.find(qd => qd.destination.name === "Italia Turística - Euro Express")?.destination;
-  const italiaUpgrades = italiaDestination?.upgrades || [];
+  const italiaUpgrades = ensureUniqueUpgradeCodes(italiaDestination?.upgrades || []);
 
-  const getTurkeyUpgradeCost = () => {
-    if (!hasTurkeyEsencial || !turkeyUpgrade) return 0;
-    if (turkeyUpgrade === "option1") return 500;
-    if (turkeyUpgrade === "option2") return 770;
-    if (turkeyUpgrade === "option3") return 1100;
-    return 0;
-  };
+  const getTurkeyUpgradeCost = () =>
+    hasTurkeyEsencial ? selectedUpgradeCost(turkeyUpgrades, turkeyUpgrade) : 0;
 
-  const getItaliaUpgradeCost = () => {
-    if (!hasItaliaTuristica || !italiaUpgrade) return 0;
-    const upgrade = italiaUpgrades.find(u => u.code === italiaUpgrade);
-    return upgrade ? Number(upgrade.price) : 0;
-  };
+  const getItaliaUpgradeCost = () =>
+    hasItaliaTuristica ? selectedUpgradeCost(italiaUpgrades, italiaUpgrade) : 0;
 
   const handleDownloadPDF = async () => {
     if (!quoteId) return;
@@ -371,8 +383,22 @@ export default function QuoteEdit() {
       outboundHoldBaggage,
       returnCabinBaggage,
       returnHoldBaggage,
-      turkeyUpgrade: turkeyUpgrade || null,
-      italiaUpgrade: italiaUpgrade || null,
+      turkeyUpgrade: writeUpgradeCodes(turkeyUpgrade),
+      italiaUpgrade: writeUpgradeCodes(italiaUpgrade),
+      selectedUpgrades: (() => {
+        const map: Record<string, string | string[]> = { ...(quote.selectedUpgrades ?? {}) };
+        const turkeyId = turkeyDestination?.id;
+        const italiaId = italiaDestination?.id;
+        if (turkeyId) {
+          if (turkeyUpgrade.length) map[turkeyId] = turkeyUpgrade;
+          else delete map[turkeyId];
+        }
+        if (italiaId) {
+          if (italiaUpgrade.length) map[italiaId] = italiaUpgrade;
+          else delete map[italiaId];
+        }
+        return Object.keys(map).length ? map : null;
+      })(),
       trm: trmForSave != null && trmForSave > 0 ? trmForSave : null,
       customFilename: customFilename || null,
       minPayment: minPayment || null,
@@ -481,7 +507,7 @@ export default function QuoteEdit() {
                 </CardContent>
               </Card>
 
-              {hasTurkeyEsencial && (
+              {hasTurkeyEsencial && turkeyUpgrades.length > 0 && (
                 <Card className="border-orange-200">
                   <CardHeader>
                     <CardTitle className="flex items-center gap-2 text-orange-600">
@@ -491,58 +517,34 @@ export default function QuoteEdit() {
                   </CardHeader>
                   <CardContent>
                     <p className="text-sm text-gray-600 mb-4">
-                      Selecciona una opción para mejorar tu experiencia en Turquía:
+                      Puedes elegir una o varias mejoras:
                     </p>
                     <div className="space-y-3">
-                      <div className="flex items-start space-x-3 p-3 rounded-lg border border-gray-200 hover-elevate">
-                        <Checkbox
-                          id="upgrade-option1"
-                          checked={turkeyUpgrade === "option1"}
-                          onCheckedChange={(checked) => setTurkeyUpgrade(checked ? "option1" : "")}
-                          data-testid="checkbox-upgrade-option1"
-                        />
-                        <div className="flex-1">
-                        <label htmlFor="upgrade-option1" className="font-semibold cursor-pointer">
-                          + 500 USD
-                        </label>
-                        <p className="text-sm text-gray-600">8 almuerzos + Tour por el Bósforo + Tour Estambul Clásico</p>
+                      {turkeyUpgrades.map((upgrade, index) => (
+                        <div key={`${upgrade.code}-${index}`} className="flex items-start space-x-3 p-3 rounded-lg border border-gray-200 hover-elevate">
+                          <Checkbox
+                            id={`upgrade-${upgrade.code}`}
+                            checked={isUpgradeSelected(turkeyUpgrade, upgrade.code)}
+                            onCheckedChange={(checked) =>
+                              setTurkeyUpgrade((prev) => toggleUpgradeCode(prev, upgrade.code, checked === true))
+                            }
+                          />
+                          <div className="flex-1">
+                            <label htmlFor={`upgrade-${upgrade.code}`} className="font-semibold cursor-pointer">
+                              + {formatUSD(Number(upgrade.price))} USD
+                            </label>
+                            <p className="text-sm text-gray-600">
+                              <span className="font-medium">{upgrade.name}</span>
+                              {upgrade.description ? ` - ${upgrade.description}` : ""}
+                            </p>
+                          </div>
                         </div>
-                      </div>
-
-                      <div className="flex items-start space-x-3 p-3 rounded-lg border border-gray-200 hover-elevate">
-                        <Checkbox
-                          id="upgrade-option2"
-                          checked={turkeyUpgrade === "option2"}
-                          onCheckedChange={(checked) => setTurkeyUpgrade(checked ? "option2" : "")}
-                          data-testid="checkbox-upgrade-option2"
-                        />
-                        <div className="flex-1">
-                        <label htmlFor="upgrade-option2" className="font-semibold cursor-pointer">
-                          + 770 USD
-                        </label>
-                        <p className="text-sm text-gray-600">Hotel céntrico Estambul + 8 almuerzos + Tour por el Bósforo + Tour Estambul Clásico</p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-start space-x-3 p-3 rounded-lg border border-gray-200 hover-elevate">
-                        <Checkbox
-                          id="upgrade-option3"
-                          checked={turkeyUpgrade === "option3"}
-                          onCheckedChange={(checked) => setTurkeyUpgrade(checked ? "option3" : "")}
-                          data-testid="checkbox-upgrade-option3"
-                        />
-                        <div className="flex-1">
-                        <label htmlFor="upgrade-option3" className="font-semibold cursor-pointer">
-                          + 1,100 USD
-                        </label>
-                        <p className="text-sm text-gray-600">Hotel céntrico Estambul + Hotel cueva Capadocia + 8 almuerzos + Tour por el Bósforo + Tour Estambul Clásico</p>
-                        </div>
-                      </div>
+                      ))}
                     </div>
-                    {turkeyUpgrade && (
+                    {turkeyUpgrade.length > 0 && (
                       <div className="mt-4 p-3 bg-orange-50 rounded-lg border border-orange-200">
                         <p className="text-sm font-semibold text-orange-700">
-                          Mejora seleccionada: +US$ {formatUSD(getTurkeyUpgradeCost())}
+                          Mejoras seleccionadas: +US$ {formatUSD(getTurkeyUpgradeCost())}
                         </p>
                       </div>
                     )}
@@ -560,18 +562,20 @@ export default function QuoteEdit() {
                   </CardHeader>
                   <CardContent>
                     <p className="text-sm text-gray-600 mb-4">
-                      Selecciona una opción para mejorar tu experiencia en Italia:
+                      Puedes elegir una o varias mejoras:
                     </p>
                     <div className="space-y-3">
-                      {italiaUpgrades.map((upgrade) => (
-                        <div key={upgrade.code} className="flex items-start space-x-3 p-3 rounded-lg border border-gray-200 hover-elevate">
+                      {italiaUpgrades.map((upgrade, index) => (
+                        <div key={`${upgrade.code}-${index}`} className="flex items-start space-x-3 p-3 rounded-lg border border-gray-200 hover-elevate">
                           <Checkbox
-                            id={`upgrade-${upgrade.code}`}
-                            checked={italiaUpgrade === upgrade.code}
-                            onCheckedChange={(checked) => setItaliaUpgrade(checked ? upgrade.code : "")}
+                            id={`italia-upgrade-${upgrade.code}`}
+                            checked={isUpgradeSelected(italiaUpgrade, upgrade.code)}
+                            onCheckedChange={(checked) =>
+                              setItaliaUpgrade((prev) => toggleUpgradeCode(prev, upgrade.code, checked === true))
+                            }
                           />
                           <div className="flex-1">
-                            <label htmlFor={`upgrade-${upgrade.code}`} className="font-semibold cursor-pointer">
+                            <label htmlFor={`italia-upgrade-${upgrade.code}`} className="font-semibold cursor-pointer">
                               + {formatUSD(Number(upgrade.price))} USD
                             </label>
                             <p className="text-sm text-gray-600">
@@ -582,10 +586,10 @@ export default function QuoteEdit() {
                         </div>
                       ))}
                     </div>
-                    {italiaUpgrade && (
+                    {italiaUpgrade.length > 0 && (
                       <div className="mt-4 p-3 bg-blue-50 rounded-lg border border-blue-200">
                         <p className="text-sm font-semibold text-blue-700">
-                          Mejora seleccionada: +US$ {formatUSD(getItaliaUpgradeCost())}
+                          Mejoras seleccionadas: +US$ {formatUSD(getItaliaUpgradeCost())}
                         </p>
                       </div>
                     )}

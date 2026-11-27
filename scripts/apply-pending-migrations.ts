@@ -49,6 +49,10 @@ const MIGRATIONS = [
   "0035_destination_availability.sql",
   "0036_cosmos_strategic_contexts.sql",
   "0037_internal_flight_after_day.sql",
+  "0038_drop_destination_commercial_content.sql",
+  "0039_quote_transatlantic_extra_day.sql",
+  "0040_cosmos_knowledge_revisions.sql",
+  "0041_cosmos_assistant_rules.sql",
 ];
 
 const SKIPPABLE_ERROR_CODES = new Set(["42701", "42P07", "42710", "42P16"]);

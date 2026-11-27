@@ -10,6 +10,7 @@ import {
   formatDate,
 } from "@shared/schema";
 import { connectionSegmentPdfHeading, displayPlanNamesForCombo } from "@shared/quoteCombination";
+import { resolveTransatlanticExtraDay } from "@shared/transatlanticDay";
 import {
   clampInternalFlightAfterDay,
   flattenDomesticImagesByDestination,
@@ -19,6 +20,8 @@ import {
   shouldInsertInternalFlightAfterDay,
 } from "@shared/internalFlightPlacement";
 import { DAVIVIENDA_CARD_COMMISSION_PERCENT } from "@shared/externalServices";
+import { ensureUniqueUpgradeCodes, upgradeCodesForPlan } from "@shared/cosmosQuoteUpgrades";
+import { renderPlanUpgradesBox } from "./pdf/upgradeSection";
 import {
   getDestinationImages,
   getDestinationImageSet,
@@ -247,7 +250,7 @@ interface PublicQuoteData {
   turkeyUpgrade?: string | null;
   italiaUpgrade?: string | null;
   granTourUpgrade?: string | null;
-  selectedUpgrades?: Record<string, string> | null;
+  selectedUpgrades?: Record<string, string | string[]> | null;
   trm?: number | null;
   grandTotalCOP?: number | null;
   finalPrice?: number | null;
@@ -255,6 +258,8 @@ interface PublicQuoteData {
   finalPriceCurrency?: "USD" | "COP";
   minPayment?: number | null;
   minPaymentCOP?: number | null;
+  /** null/omitido = cotización vieja: se usa requiresExtraDay del plan. */
+  transatlanticExtraDay?: boolean | null;
 }
 
 type PdfDoc = InstanceType<typeof PDFDocument>;
@@ -273,17 +278,42 @@ function getFirstPageCommentsText(data: PublicQuoteData): string {
   const commentsText = customComments?.firstPageComments?.trim();
   if (commentsText) return commentsText;
 
-  const isTurkeyEsencialComments = data.destinations.some(
-    (d) =>
-      d.name?.toLowerCase().includes("turquía esencial") ||
-      d.name?.toLowerCase().includes("turquia esencial"),
-  );
-
-  if (isTurkeyEsencialComments) {
-    return "Tarifa sujeta a cambios sin previo aviso y disponibilidad. Para el destino, cuenta con acompañamiento de guía de habla hispana. Recuerda consultar los servicios no incluidos. **Globo Turquia +415usd por persona / 6 almuerzos +200usd por persona / Tarifa aérea NO reembolsable, permite cambio con penalidades + diferencia de tarifa.** NOCHE ADICIONAL DE HOTEL CON DESAYUNO EN ESTAMBUL + 250USD EN HOTELES DE LA MISMA CATEGORIA.";
-  }
-
   return "Tarifa sujeta a cambios sin previo aviso y disponibilidad. Para el destino, cuenta con acompañamiento de guia de habla hispana.  Recuerda consultar los servicios no incluidos. **Tarifa aérea NO reembolsable, permite cambio con penalidades + diferencia de tarifa.** NOCHE ADICIONAL APLICA SUPLEMENTO A TRANSFER";
+}
+
+function cityStopsFromHotels(dest: PublicQuoteData["destinations"][number]): Array<{ name: string; country: string; nights: number }> | null {
+  const hotels = (dest.hotels ?? []).filter(
+    (hotel) => (hotel.nights ?? 0) > 0 && (hotel.location?.trim() || hotel.name?.trim()),
+  );
+  if (!hotels.length) return null;
+  const stops: Array<{ name: string; country: string; nights: number }> = [];
+  for (const hotel of hotels) {
+    const name = (hotel.location?.trim() || hotel.name).trim();
+    const previous = stops[stops.length - 1];
+    if (previous && previous.name.toLowerCase() === name.toLowerCase()) {
+      previous.nights += hotel.nights ?? 0;
+    } else {
+      stops.push({ name, country: dest.country || "", nights: hotel.nights ?? 0 });
+    }
+  }
+  return stops;
+}
+
+function derivedCityStops(dest: PublicQuoteData["destinations"][number]): Array<{ name: string; country: string; nights: number }> {
+  const stops: Array<{ name: string; country: string; nights: number }> = [];
+  if (!dest.itinerary?.length) return stops;
+  const locationGroups: Record<string, number> = {};
+  dest.itinerary.forEach((day, index) => {
+    const titleParts = day.title.split(" - ");
+    const lastLocation = titleParts[titleParts.length - 1].trim();
+    if (index < dest.itinerary!.length - 1 && lastLocation) {
+      locationGroups[lastLocation] = (locationGroups[lastLocation] ?? 0) + 1;
+    }
+  });
+  for (const [location, nightCount] of Object.entries(locationGroups)) {
+    stops.push({ name: location, country: dest.country || "", nights: nightCount });
+  }
+  return stops;
 }
 
 function estimateMixedTextHeight(
@@ -588,7 +618,10 @@ export async function generatePublicQuotePDF(
       : (rawTitleNames[0] || "").trim();
   
   let totalDuration = data.destinations.reduce((sum, d) => sum + (d.duration || 0), 0);
-  if (data.destinations.some((d) => (d.destination as { requiresExtraDay?: boolean })?.requiresExtraDay === true)) totalDuration += 1;
+  const legacyExtraDay = data.destinations.some(
+    (d) => (d.destination as { requiresExtraDay?: boolean })?.requiresExtraDay === true,
+  );
+  if (resolveTransatlanticExtraDay(data.transatlanticExtraDay, legacyExtraDay)) totalDuration += 1;
 
   // Mantener referencias para otras partes del código
   const hasTurkeyEsencial = data.destinations.some(d => 
@@ -1070,94 +1103,25 @@ export async function generatePublicQuotePDF(
 
   const cityStops: CityStop[] = [];
 
-  // Check if this is specifically the "Turquía Esencial" plan
-  const isTurkeyEsencial = data.destinations.some(
-    (d) =>
-      d.name?.toLowerCase().includes("turquía esencial") ||
-      d.name?.toLowerCase().includes("turquia esencial"),
-  );
-
-  // Check if this is specifically the "Dubai Maravilloso" plan
-  const isDubaiMaravilloso = data.destinations.some(
-    (d) =>
-      d.name?.toLowerCase().includes("dubai maravilloso") ||
-      d.name?.toLowerCase().includes("dubai"),
-  );
-
-  // Check if this is specifically the "Italia Turística - Euro Express" plan
-  const isItaliaTuristica = data.destinations.some(
-    (d) =>
-      d.name?.toLowerCase().includes("italia turística") ||
-      d.name?.toLowerCase().includes("italia turistica"),
-  );
-
-  // For general Turkey check (for map and other features)
   const isTurkey = data.destinations.some(
     (d) =>
       d.country?.toLowerCase().includes("turqu") ||
       d.country?.toLowerCase().includes("turkey"),
   );
 
-  // Check for Turkey + Dubai combination
-  const isTurkeyDubaiCombo = isTurkeyEsencial && isDubaiMaravilloso;
-  
-  console.log("[PDF Generator - Itinerary Summary]", {
-    isTurkeyEsencial,
-    isDubaiMaravilloso,
-    isTurkeyDubaiCombo,
-    destinations: data.destinations.map(d => d.name)
-  });
-
-  if (isTurkeyDubaiCombo) {
-    // Combined itinerary: Turkey first, then Dubai
-    cityStops.push(
-      { number: 1, name: "Estambul", country: "Turquía", nights: 3 },
-      { number: 2, name: "Capadocia", country: "Turquía", nights: 3 },
-      { number: 3, name: "Pamukkale", country: "Turquía", nights: 1 },
-      { number: 4, name: "Esmirna", country: "Turquía", nights: 1 },
-      { number: 5, name: "Estambul", country: "Turquía", nights: 1 },
-      { number: 6, name: "Dubai", country: "Emiratos Árabes Unidos", nights: 4 },
-    );
-  } else if (isTurkeyEsencial) {
-    // Use exact hardcoded itinerary for Turkey Esencial only
-    cityStops.push(
-      { number: 1, name: "Estambul", country: "Turquía", nights: 3 },
-      { number: 2, name: "Capadocia", country: "Turquía", nights: 3 },
-      { number: 3, name: "Pamukkale", country: "Turquía", nights: 1 },
-      { number: 4, name: "Esmirna", country: "Turquía", nights: 1 },
-      { number: 5, name: "Estambul", country: "Turquía", nights: 1 },
-    );
-  } else {
-    // Original logic for non-Turkey destinations
-    let stopNumber = 1;
-
-    data.destinations.forEach((dest) => {
-      if (dest.itinerary && dest.itinerary.length > 0) {
-        const locationGroups: { [key: string]: number } = {};
-
-        dest.itinerary.forEach((day, index) => {
-          const titleParts = day.title.split(" - ");
-          const lastLocation = titleParts[titleParts.length - 1].trim();
-
-          if (index < dest.itinerary!.length - 1) {
-            if (!locationGroups[lastLocation]) {
-              locationGroups[lastLocation] = 0;
-            }
-            locationGroups[lastLocation]++;
-          }
-        });
-
-        Object.entries(locationGroups).forEach(([location, nightCount]) => {
-          cityStops.push({
-            number: stopNumber++,
-            name: location,
-            country: dest.country || "",
-            nights: nightCount,
-          });
-        });
-      }
+  let stopNumber = 1;
+  data.destinations.forEach((dest) => {
+    const stops = cityStopsFromHotels(dest) ?? derivedCityStops(dest);
+    stops.forEach((stop) => {
+      if (!stop.name?.trim() || stop.nights <= 0) return;
+      cityStops.push({
+        number: stopNumber++,
+        name: stop.name.trim(),
+        country: stop.country?.trim() || dest.country || "",
+        nights: stop.nights,
+      });
     });
-  }
+  });
 
   let currentY = doc.y;
 
@@ -1979,96 +1943,35 @@ export async function generatePublicQuotePDF(
   });
 
   for (const dest of destsWithUpgrades) {
-    const planUpgrades = (dest.destination as { upgrades: Array<{ code: string; name: string; description?: string; price: number }> }).upgrades;
-    const selectedCode =
-      data.selectedUpgrades?.[dest.id] ??
-      (dest.name?.toLowerCase().includes("turquía esencial") || dest.name?.toLowerCase().includes("turquia esencial")
-        ? data.turkeyUpgrade ?? null
+    const planUpgrades = ensureUniqueUpgradeCodes(
+      (dest.destination as { upgrades: Array<{ code: string; name: string; description?: string; price: number }> }).upgrades,
+    );
+    const legacySelection =
+      dest.name?.toLowerCase().includes("turquía esencial") || dest.name?.toLowerCase().includes("turquia esencial")
+        ? data.turkeyUpgrade
         : dest.name?.toLowerCase().includes("italia turística") || dest.name?.toLowerCase().includes("italia turistica")
-          ? data.italiaUpgrade ?? null
+          ? data.italiaUpgrade
           : dest.name === "Gran Tour de Europa"
-            ? data.granTourUpgrade ?? null
-            : data.selectedUpgrades?.[dest.id] ?? null);
+            ? data.granTourUpgrade
+            : null;
+    const selectedCodes = new Set(upgradeCodesForPlan(dest.id, data.selectedUpgrades, legacySelection));
+    const selectedList = planUpgrades.filter((upgrade) => selectedCodes.has(upgrade.code));
 
-    doc.moveDown(1);
-    if (doc.y > 620) {
-      doc.addPage();
-      addPageBackground();
-      addPlaneLogoBottom();
-      doc.y = 80;
-    }
-
-    const boxY = doc.y;
-    const boxPadding = 15;
-    const boxColor = "#d4edfc";
-    const borderColor = "#0891b2";
-    const boxTextColor = "#0c4a6e";
-
-    const selectedUpgrade = selectedCode ? planUpgrades.find((u) => u.code === selectedCode) : null;
-
-    if (!selectedUpgrade) {
-      // No upgrade selected - show available options from plan
-      const lineHeight = 22;
-      const boxHeight = Math.min(400, boxPadding + 25 + planUpgrades.length * lineHeight);
-
-      doc
-        .rect(leftMargin, boxY, contentWidth, boxHeight)
-        .lineWidth(3)
-        .fillAndStroke(boxColor, borderColor);
-
-      doc.font("Helvetica-Bold").fontSize(12).fillColor(boxTextColor);
-      doc.text(
-        "MEJORA TU PLAN (VALOR POR PERSONA):",
-        leftMargin + boxPadding,
-        boxY + boxPadding,
-        { width: contentWidth - boxPadding * 2 },
-      );
-
-      let optionY = boxY + boxPadding + 25;
-      doc.font("Helvetica").fontSize(9).fillColor(boxTextColor);
-
-      for (const opt of planUpgrades) {
-        const priceStr = typeof opt.price === "number" ? `+ ${opt.price} USD` : `+ ${opt.price}`;
-        const label = opt.code ? ` (${opt.code})` : "";
-        const desc = opt.description || opt.name;
-        doc.font("Helvetica-Bold").fontSize(10);
-        doc.text(`${priceStr}${label}:`, leftMargin + boxPadding, optionY, { continued: true });
-        doc.font("Helvetica").fontSize(9);
-        doc.text(` ${desc}`, { width: contentWidth - boxPadding * 2 });
-        optionY += lineHeight;
-      }
-
-      doc.y = boxY + boxHeight + 10;
-    } else {
-      // Upgrade selected - show which upgrade was included
-      const boxHeight = 80;
-
-      doc
-        .rect(leftMargin, boxY, contentWidth, boxHeight)
-        .lineWidth(3)
-        .fillAndStroke(boxColor, borderColor);
-
-      doc.font("Helvetica-Bold").fontSize(12).fillColor(boxTextColor);
-      doc.text(
-        "MEJORA INCLUIDA EN ESTA COTIZACIÓN:",
-        leftMargin + boxPadding,
-        boxY + boxPadding,
-        { width: contentWidth - boxPadding * 2 },
-      );
-
-      doc.moveDown(0.5);
-
-      doc.font("Helvetica").fontSize(10).fillColor(boxTextColor);
-      doc.text(
-        `• ${selectedUpgrade.description || selectedUpgrade.name}`,
-        leftMargin + boxPadding,
-        doc.y,
-        { width: contentWidth - boxPadding * 2 },
-      );
-
-      doc.y = boxY + boxHeight + 10;
-    }
-
+    doc.moveDown(0.6);
+    doc.y = renderPlanUpgradesBox(doc, {
+      leftMargin,
+      contentWidth,
+      startY: doc.y,
+      title: selectedList.length
+        ? "MEJORAS INCLUIDAS EN ESTA COTIZACIÓN:"
+        : "MEJORA TU PLAN (VALOR POR PERSONA):",
+      upgrades: selectedList.length ? selectedList : planUpgrades,
+      mode: selectedList.length ? "included" : "options",
+      onNewPage: () => {
+        addPageBackground();
+        addPlaneLogoBottom();
+      },
+    });
     doc.moveDown(1);
   }
 
@@ -2545,26 +2448,6 @@ export async function generatePublicQuotePDF(
     }
   }
 
-  // Helper function to normalize text for Turkey detection
-  const normalizeText = (text: string): string => {
-    return text
-      .toLowerCase()
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, ""); // Remove accents
-  };
-
-  // ACTIVIDADES OPCIONALES - Detectar si incluye Turquía
-  const hasTurkeyDestinations = data.destinations.some((dest) => {
-    const country = normalizeText(dest.country || "");
-    const name = normalizeText(dest.name || "");
-    return (
-      country.includes("turqu") ||
-      country.includes("turkey") ||
-      name.includes("turqu") ||
-      name.includes("turkey")
-    );
-  });
-
   // PÁGINA DE ASISTENCIA MÉDICA Y TOURS OPCIONALES
   doc.addPage();
   addPageBackground();
@@ -2583,7 +2466,7 @@ export async function generatePublicQuotePDF(
   doc.moveDown(2);
 
   // Primero: Agregar imagen de asistencia médica (plan-specific or default)
-  const medicalImageHeight = hasTurkeyDestinations ? 180 : 400;
+  const medicalImageHeight = 400;
   const customMedicalUrl = data.destinations.find(
     (d) => (d.destination as { medicalAssistanceImageUrl?: string | null })?.medicalAssistanceImageUrl?.trim()
   )?.destination as { medicalAssistanceImageUrl?: string } | undefined;
@@ -2611,436 +2494,6 @@ export async function generatePublicQuotePDF(
       "[PDF Generator] Error loading medical assistance image:",
       error,
     );
-  }
-
-  // Segundo: Agregar tabla de tours opcionales (solo para Turkey)
-  if (hasTurkeyDestinations) {
-    // Header azul "TOUR OPCIONALES"
-    const headerHeight = 30;
-    const headerY = doc.y;
-    doc.rect(leftMargin, headerY, contentWidth, headerHeight).fill("#1e40af");
-    doc.font("Helvetica-Bold").fontSize(14).fillColor("#ffffff");
-    doc.text("TOUR OPCIONALES", leftMargin, headerY + 10, {
-      align: "center",
-      width: contentWidth,
-    });
-    doc.y = headerY + headerHeight + 5;
-
-    // Configuración de tabla compacta
-    const tableRowBg = "#e0e7ff";
-    const tableTextColor = "#1f2937";
-    const priceColWidth = 90;
-    const nameColWidth = contentWidth - priceColWidth;
-
-    // Helper para agregar fila de tabla compacta
-    const addTableRow = (name: string, price: string) => {
-      const rowHeight = 11;
-      const currentY = doc.y;
-
-      doc.rect(leftMargin, currentY, contentWidth, rowHeight).fill(tableRowBg);
-
-      // Nombre del tour en Helvetica normal
-      doc.fillColor(tableTextColor).font("Helvetica").fontSize(7);
-      doc.text(name, leftMargin + 3, currentY + 2.5, {
-        width: nameColWidth - 6,
-        continued: false,
-      });
-
-      // Precio en negrita
-      doc.font("Helvetica-Bold").fontSize(8);
-      doc.text(price, leftMargin + nameColWidth, currentY + 2.5, {
-        width: priceColWidth - 3,
-        align: "right",
-        continued: false,
-      });
-
-      doc.rect(leftMargin, currentY, nameColWidth, rowHeight).stroke("#3b82f6");
-      doc
-        .rect(leftMargin + nameColWidth, currentY, priceColWidth, rowHeight)
-        .stroke("#3b82f6");
-
-      doc.y = currentY + rowHeight;
-    };
-
-    // Solo tours individuales (sin combos)
-    const tours = [
-      {
-        name: "Paseo en Globo (de 15/Mar 2026 a 31/Oct 2026)",
-        price: "415 USD",
-      },
-      {
-        name: "Paseo en Globo (de 01/Nov 2026 a 14/Mar 2027)",
-        price: "384 USD",
-      },
-      { name: "Paseo Bósforo con almuerzo", price: "154 USD" },
-      { name: "Paseo Clasico con almuerzo", price: "224 USD" },
-      { name: "Noche Turca en Capadócia (solo show)", price: "116 USD" },
-      { name: "Noche Turca en Capadócia cena show", price: "139 USD" },
-      {
-        name: "Noche Turca en   7F Ö ui (en barco con cena show)",
-        price: "154 USD",
-      },
-      { name: "Erciyes Ski", price: "200 USD" },
-      { name: "Cappa Park", price: "200 USD" },
-      { name: "SkyDinner", price: "324 USD" },
-      { name: "Jeep Safari", price: "108 USD" },
-      {
-        name: "6 almuerzos (en las ciudades del itinerario, menos en Estambul)",
-        price: "185 USD",
-      },
-      { name: "E-SIM (3GB)", price: "31 USD" },
-      { name: "Entrada al Palacio de Topkapi", price: "110 USD" },
-    ];
-
-    tours.forEach((tour) => {
-      addTableRow(tour.name, tour.price);
-    });
-
-    doc.moveDown(0.3);
-
-    // Nota sobre fee bancario compacta
-    doc.fillColor("#dc2626").font("Helvetica-Bold").fontSize(9);
-    doc.text(
-      `Fee bancario no incluido, ${DAVIVIENDA_CARD_COMMISSION_PERCENT}% sobre el total`,
-      leftMargin,
-      doc.y,
-      {
-        align: "center",
-        width: contentWidth,
-      },
-    );
-
-    doc.moveDown(1);
-
-    // COMBO 1 - Sección separada con header azul
-    const combo1HeaderY = doc.y;
-    // Dibujar header azul
-    doc
-      .rect(leftMargin, combo1HeaderY, contentWidth, 20)
-      .fillAndStroke("#1e40af", "#1e40af");
-    // Agregar título "Combo 1" en el header
-    doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(10);
-    doc.text("Combo 1", leftMargin, combo1HeaderY + 6, {
-      width: contentWidth,
-      align: "center",
-    });
-
-    doc.y = combo1HeaderY + 20;
-
-    // Ítems del Combo 1 con cuadrículas individuales
-    const combo1Items = [
-      "PASEO EN GLOBO",
-      "BÓSFORO con almuerzo",
-      "CLASICO con almuerzo",
-      "NOCHE TURCA Capadocia sin cena",
-      "JEEP SAFARI - Sujeto al clima",
-    ];
-
-    const rowHeight = 12;
-    const priceBoxWidth = 100;
-    const itemsWidth = contentWidth - priceBoxWidth - 5;
-
-    const combo1GridStartY = doc.y;
-    let currentY = combo1GridStartY;
-
-    // Dibujar cada ítem en su propia celda
-    combo1Items.forEach((item, index) => {
-      doc
-        .rect(leftMargin, currentY, itemsWidth, rowHeight)
-        .fillAndStroke(tableRowBg, "#3b82f6");
-
-      doc.fillColor(tableTextColor).font("Helvetica").fontSize(7);
-      doc.text(item, leftMargin + 3, currentY + 3, {
-        width: itemsWidth - 6,
-        continued: false,
-      });
-
-      currentY += rowHeight;
-    });
-
-    // Precio del Combo 1 en la esquina derecha (abarca todas las filas)
-    const combo1TotalHeight = rowHeight * combo1Items.length;
-    const combo1PriceX = leftMargin + itemsWidth + 5;
-
-    doc
-      .rect(combo1PriceX, combo1GridStartY, priceBoxWidth, combo1TotalHeight)
-      .fillAndStroke("#1e40af", "#1e40af");
-
-    doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(18);
-    const priceTextY = combo1GridStartY + combo1TotalHeight / 2 - 9;
-    doc.text("1,020 USD", combo1PriceX, priceTextY, {
-      width: priceBoxWidth,
-      align: "center",
-    });
-
-    doc.y = currentY + 5;
-
-    // COMBO 2 - Sección separada con header azul
-    const combo2HeaderY = doc.y;
-    // Dibujar header azul
-    doc
-      .rect(leftMargin, combo2HeaderY, contentWidth, 20)
-      .fillAndStroke("#1e40af", "#1e40af");
-    // Agregar título "Combo 2" en el header
-    doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(10);
-    doc.text("Combo 2", leftMargin, combo2HeaderY + 6, {
-      width: contentWidth,
-      align: "center",
-    });
-
-    doc.y = combo2HeaderY + 20;
-
-    // Ítems del Combo 2 con cuadrículas individuales
-    const combo2Items = [
-      "PASEO EN GLOBO",
-      "NOCHE TURCA Capadocia sin cena",
-      "JEEP SAFARI - Sujeto al clima",
-    ];
-
-    const combo2GridStartY = doc.y;
-    let currentY2 = combo2GridStartY;
-
-    // Dibujar cada ítem en su propia celda
-    combo2Items.forEach((item, index) => {
-      doc
-        .rect(leftMargin, currentY2, itemsWidth, rowHeight)
-        .fillAndStroke(tableRowBg, "#3b82f6");
-
-      doc.fillColor(tableTextColor).font("Helvetica").fontSize(7);
-      doc.text(item, leftMargin + 3, currentY2 + 3, {
-        width: itemsWidth - 6,
-        continued: false,
-      });
-
-      currentY2 += rowHeight;
-    });
-
-    // Precio del Combo 2 en la esquina derecha (abarca todas las filas)
-    const combo2TotalHeight = rowHeight * combo2Items.length;
-    const combo2PriceX = leftMargin + itemsWidth + 5;
-
-    doc
-      .rect(combo2PriceX, combo2GridStartY, priceBoxWidth, combo2TotalHeight)
-      .fillAndStroke("#1e40af", "#1e40af");
-
-    doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(18);
-    const priceText2Y = combo2GridStartY + combo2TotalHeight / 2 - 9;
-    doc.text("660 USD", combo2PriceX, priceText2Y, {
-      width: priceBoxWidth,
-      align: "center",
-    });
-
-    doc.y = currentY2 + 10;
-
-    console.log(
-      "[PDF Generator] Turkey optional tours table added successfully (compact version with combos)",
-    );
-  }
-
-  // PÁGINAS DE POLÍTICAS Y DÍAS FESTIVOS - Solo para Turquía Esencial
-  if (isTurkeyEsencial) {
-    // PÁGINA DE POLÍTICAS Y CONDICIONES
-    doc.addPage();
-    addPageBackground();
-    addPlaneLogoBottom();
-    doc.y = topMargin;
-
-    // Función auxiliar para agregar secciones de políticas
-    const addPolicySection = (title: string, content: string[]) => {
-      // Verificar si hay espacio para el título y al menos 2 líneas de contenido
-      if (doc.y > 680) {
-        doc.addPage();
-        addPageBackground();
-        addPlaneLogoBottom();
-        doc.y = topMargin;
-      }
-
-      doc.font("Helvetica-Bold").fontSize(9).fillColor(primaryColor);
-      doc.text(title, leftMargin, doc.y);
-      doc.moveDown(0.3);
-
-      doc.font("Helvetica").fontSize(7).fillColor(textColor);
-      content.forEach((line) => {
-        if (doc.y > 750) {
-          doc.addPage();
-          addPageBackground();
-          addPlaneLogoBottom();
-          doc.y = topMargin;
-        }
-        doc.text(line, leftMargin, doc.y, {
-          width: contentWidth,
-          align: "justify",
-        });
-        doc.moveDown(0.4);
-      });
-      doc.moveDown(0.5);
-    };
-
-    // Políticas de cancelación
-    addPolicySection("CANCELACIONES DE SERVICIOS:", [
-      "Para particulares (Excepto vuelos ya emitidos que se cobrarán 100%)",
-      "• Hasta 30 días antes de la llegada, sin gastos de cancelación.",
-      "• Entre 29-11 días se cobra 50%. (Excepto vuelos ya emitidos que se cobrarán 100%)",
-      "• Entre 10 a 1 días antes de la llegada, se cobrará el 100% de gastos de cancelación.",
-      "Todas las políticas de cancelación se confirmarán junto con la confirmación del viaje. Grupos consultar.",
-    ]);
-
-    // Propinas
-    addPolicySection("PROPINAS:", [
-      "En los restaurantes las propinas y bebidas no están incluidas (se sugiere un 10% en la factura consultar ya que en algunos casos el restaurante puede ya tenerlo incluido). Al finalizar los tours o circuitos se suele dar una propina al guía y al conductor. Se sugiere 5 USD por día por persona, que para ellos es obligatorio.",
-    ]);
-
-    // Servicios
-    addPolicySection("SERVICIOS:", [
-      "El orden del itinerario, puede sufrir modificaciones sin previo aviso, según la disponibilidad del guía y sucesos que surjan por fuerza mayor en destino, para mejorar el rendimiento del circuito, como así también el orden de las excursiones y visitas también pueden ser modificadas por casos ajenos al guía y a Dorak.",
-    ]);
-
-    // Equipaje
-    addPolicySection("EQUIPAJE:", [
-      "En el tour se permite una maleta de 23 kg y un equipaje de mano de 8 kg + bolsos de viaje. No hay disponibilidad para más equipaje. Lo mismo para los billetes aéreos internos/nacionales, que son estándar con maleta de 15 kg más equipaje de mano. Para aumentar los kilogramos de la maleta facturable consultar presupuesto.",
-    ]);
-
-    // Hotelería
-    addPolicySection("HOTELERÍA:", [
-      "Pueden ser similares a los previstos, no sólo los mencionados en este circuito. Las categorías de hoteles que recomendamos corresponden a la clasificación oficial del Ministerio de Turismo de Turquía. En la mayoría de los hoteles las habitaciones triples suelen ser habitaciones dobles con cama supletoria (sofá cama o roll away).",
-    ]);
-
-    // Ubicación de hoteles
-    addPolicySection("UBICACIÓN DE HOTELES EN ESTAMBUL:", [
-      "Al escoger los hoteles para la estancia del pasajero deben tener en cuenta la ubicación de estos. En Estambul, los hoteles situados en la parte antigua tienen la ventaja de encontrarse más cerca a los museos y monumentos, pero por la noche, en esta zona tiene menos diversidad en cuanto a restaurantes y vida nocturna. Si el pasajero decide alojarse en la parte nueva (centro) (donde también se encuentran la mayoría de los hoteles de 5*), encontrará una gran variedad de tiendas modernas, restaurantes, bares y discotecas.",
-    ]);
-
-    // Comidas
-    addPolicySection("COMIDAS EN LOS HOTELES:", [
-      "La media pensión en los hoteles suele consistir en un desayuno buffet y una cena servida en el restaurante principal del hotel. La media pensión es estándar durante el periodo del tour en Anatolia. En Estambul es sólo con desayuno (a menos que se solicite pagando un suplemento).",
-    ]);
-
-    // Excursiones
-    addPolicySection("EXCURSIONES O VISITAS:", [
-      "En caso de retraso por parte de algún pasajero y no puede hacer o perdió la excursión, no se devuelve el dinero ni se compensa por otra excursión. Solicitamos respetar el horario indicado por el guía en cada excursión cuando den minutos libres en alguna visita, caso contrario que el pasajero no se presente, el guía deberá seguir con el recorrido del circuito, de esta manera el pasajero deberá volver por sus propios medios. Las excursiones al aire libre, siempre estarán sujetas al clima.",
-    ]);
-
-    // WiFi
-    addPolicySection("WIFI EN OMNIBUS:", [
-      "El wifi provisto en el autobús durante todo el viaje está restringido por antenas de carretera e inconsistente debido a la cantidad de pasajeros que usan la misma red, por lo que es mejor usarlo solo para mensajes de WhatsApp o contenido que no requiera altos datos de red.",
-    ]);
-
-    // Globo
-    addPolicySection("GLOBO:", [
-      "En Capadocia el globo está sujeto a cambios y disponibilidad y cada grupo tiene su reserva el primer día después de llegar a la ciudad. En caso de cancelación por condiciones climáticas, las reservas para los días siguientes estarán sujetas a disponibilidad. Si el vuelo en globo no tiene lugar en Capadocia, existe una segunda oportunidad en la ciudad de Pamukkale. Paseo en Globo, solo se devuelve el dinero si no se realiza por cuestiones climáticas tanto en Capadoccia como en Pamukkale. Si el pasajero tiene la posibilidad de realizar el paseo en globo en Pamukkale y el mismo no desea, no se devolverá el dinero.",
-    ]);
-
-    // Excursiones (segunda parte)
-    addPolicySection("EXCURSIONES:", [
-      "Las opciones de excursiones ofrecidas por Dorak Latin son exclusivas para compras con Dorak, no estando permitida la compra de las mismas opciones con otros proveedores. Una vez reservado el programa el cliente acepta las condiciones indicadas.",
-    ]);
-
-    // Traslados
-    addPolicySection("TRASLADOS DE LLEGADA Y SALIDAS:", [
-      "No se permite el ingreso de guías y transportistas al aeropuerto. Te estaremos esperando en la salida de la puerta 8 con el cartel de Dorak Latin. Desde el aterrizaje del vuelo tendrás que esperar 2 horas. Recuerde que este es un servicio regular. Le pedimos que se dirija a la salida lo antes posible. El transferista dará las primeras informaciones sobre (dinero, cambio, posibilidad de excursiones, etc) aclarando todas las dudas turísticas que uno podrá tener.",
-      "Le solicitamos respetar el tiempo indicado por el guía en cada tour cuando permite tiempo libre en una visita, de lo contrario el pasajero no se presenta, el guía deberá continuar con la ruta del circuito, por lo que el pasajero deberá regresar por su cuenta. Le pedimos que guarde el número de teléfono de guardia antes de salir de su destino, en caso de que tenga algún inconveniente en el aeropuerto de Estambul y no pueda salir a tiempo.",
-      "En caso de cambios en los horarios de los vuelos, es estrictamente necesario notificar el cambio al menos 48 horas antes de la realización del servicio de traslado.",
-      "Dato de importancia - en el aeropuerto tienen una hora gratis de wifi, recomendamos no se conecten enseguida, sino esperar un poco más de una hora, para no quedarse sin conexión y puedan comunicarse con nuestro equipo, en caso de inconvenientes, como retraso de valija, detención en aduana, etc, solo emergencias.",
-      "Para el traslado de salida, dejaremos el día anterior el horario de Pick up. También solicitamos puntualidad, para no retrasar la recolección de pasajeros y llegar a tiempo para el embarque, evitemos pérdidas de vuelos.",
-      "Horarios del circuito, deben ser comunicado por el guía, en caso de no haber escuchado o que el guía no lo comentó, por favor consultarle antes de que el guía los deje en el hotel y se retire ese día, de esta manera evitaremos problemas en destino sobre los horarios de los servicios del día siguiente y evitamos la diferencia horaria entre países.",
-    ]);
-
-    console.log("[PDF Generator] Turkey policies page added successfully");
-
-    // DÍAS FESTIVOS 2026 - Continuar en la misma página
-    doc.moveDown(2);
-
-    // Título de días festivos
-    doc.font("Helvetica-Bold").fontSize(14).fillColor(primaryColor);
-    doc.text("DÍAS FESTIVOS 2026 - TURQUÍA", leftMargin, doc.y, {
-      align: "center",
-      width: contentWidth,
-    });
-    doc.moveDown(2);
-
-    // Lista de días festivos
-    const holidays = [
-      {
-        date: "Enero",
-        description: "Feriado de año nuevo. Los bazares están cerrados.",
-      },
-      {
-        date: "30 marzo",
-        description:
-          "1º día del feriado religioso, no se harán visitas (bazares y algunos museos cerrados).",
-      },
-      {
-        date: "31 marzo - 01 abril",
-        description:
-          "Feriado religioso, se realizan visitas pero el gran bazar y bazar de las especias se encuentran cerrados.",
-      },
-      {
-        date: "23 de abril",
-        description:
-          "Feriado nacional, puede haber cambios en el orden de las visitas. Los bazares están cerrados.",
-      },
-      {
-        date: "01 de mayo",
-        description: "Feriado nacional. Los bazares están cerrados.",
-      },
-      {
-        date: "06 de mayo",
-        description:
-          "Feriado nacional, solo puede haber cambios en el orden de las visitas. Los bazares están cerrados.",
-      },
-      {
-        date: "06 junio",
-        description:
-          "1º día del feriado religioso, no se harán visitas (bazares y algunos museos cerrados).",
-      },
-      {
-        date: "15 julio",
-        description:
-          "Feriado nacional, puede haber cambios en el orden de las visitas. Los bazares están cerrados.",
-      },
-      {
-        date: "30 agosto",
-        description:
-          "Feriado nacional, solo puede haber cambios en el orden de las visitas. Los bazares están cerrados.",
-      },
-    ];
-
-    doc.font("Helvetica").fontSize(8).fillColor(textColor);
-
-    holidays.forEach((holiday, index) => {
-      if (doc.y > 720) {
-        doc.addPage();
-        addPageBackground();
-        addPlaneLogoBottom();
-        doc.y = topMargin;
-      }
-
-      const rowY = doc.y;
-      const rowHeight = 25;
-
-      // Fondo alternado para filas
-      if (index % 2 === 0) {
-        doc.rect(leftMargin, rowY, contentWidth, rowHeight).fill("#e0e7ff");
-      }
-
-      // Fecha en negrita
-      doc.fillColor(primaryColor).font("Helvetica-Bold").fontSize(8);
-      doc.text(holiday.date, leftMargin + 5, rowY + 5, { width: 120 });
-
-      // Descripción
-      doc.fillColor(textColor).font("Helvetica").fontSize(7);
-      doc.text(holiday.description, leftMargin + 130, rowY + 5, {
-        width: contentWidth - 135,
-        align: "left",
-      });
-
-      // Borde de la fila
-      doc.rect(leftMargin, rowY, contentWidth, rowHeight).stroke("#3b82f6");
-
-      doc.y = rowY + rowHeight;
-    });
-
-    console.log("[PDF Generator] Turkey holidays page added successfully");
   }
 
   // Página(s) finales: galería de hoteles + galería Adicionales (misma hoja «ADICIONALES»)

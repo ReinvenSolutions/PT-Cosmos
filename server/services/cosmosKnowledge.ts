@@ -202,7 +202,7 @@ ${bloqueo}
 Escalas de precio:
 ${formatPriceTiers(plan)}
 ${formatUpgrades(plan)}
-${plan.requiresTuesday ? "Requiere salida en martes. " : ""}${plan.requiresExtraDay ? "Requiere día extra. " : ""}${plan.allowedDays?.length ? `Días permitidos: ${plan.allowedDays.join(", ")}.` : ""}
+${plan.requiresTuesday ? "Requiere salida en martes. " : ""}${plan.allowedDays?.length ? `Días permitidos: ${plan.allowedDays.join(", ")}.` : ""}
 ${plan.hasInternalOrConnectionFlight ? `Vuelo interno: sí. En cotización aparece el paso «Vuelo interno del plan ${plan.name}». En el PDF se imprime después del día ${plan.internalFlightAfterDay ?? "(último día del itinerario si no está definido)"}.` : "Vuelo interno: no."}
 ${plan.flightTerms ? `Términos vuelo: ${plan.flightTerms}` : ""}
 ${plan.termsConditions ? `Términos: ${plan.termsConditions}` : ""}
@@ -522,11 +522,14 @@ function formatScreenContext(screen?: CosmosScreenContext): string {
   const upgrades =
     draft?.selectedUpgrades && Object.keys(draft.selectedUpgrades).length
       ? ` mejoras=${Object.entries(draft.selectedUpgrades)
-          .map(([id, code]) => `${id}:${code || "ninguna"}`)
+          .map(([id, code]) => {
+            const codes = Array.isArray(code) ? code.filter(Boolean) : code ? [code] : [];
+            return `${id}:${codes.join("+") || "ninguna"}`;
+          })
           .join(",")}`
       : "";
   const draftLine = draft
-    ? `Borrador: planes=${(draft.planIds ?? []).join(",") || "—"} fecha=${draft.startDate || "—"} pax=${draft.passengers ?? "—"} origen=${draft.originCity || "—"} vuelos=${draft.flightsCost || "—"} ${draft.flightsCurrency || ""} asistencia=${draft.assistanceCost || "—"} ${draft.assistanceCurrency || ""} PVP=${draft.finalPrice || "—"} ${draft.finalPriceCurrency || ""} pagoMin=${draft.minPayment || "—"} archivo=${draft.customFilename || "—"}${upgrades}`
+    ? `Borrador: planes=${(draft.planIds ?? []).join(",") || "—"} fecha=${draft.startDate || "—"} pax=${draft.passengers ?? "—"} origen=${draft.originCity || "—"} vuelos=${draft.flightsCost || "—"} ${draft.flightsCurrency || ""} asistencia=${draft.assistanceCost || "—"} ${draft.assistanceCurrency || ""} PVP=${draft.finalPrice || "—"} ${draft.finalPriceCurrency || ""} pagoMin=${draft.minPayment || "—"} archivo=${draft.customFilename || "—"}${draft.transatlanticEnabled ? " día adicional transatlántico=activado" : ""}${upgrades}`
     : "Borrador: (vacío)";
   const hasDraft = (draft?.planIds?.length ?? 0) > 0;
   const resumeHint = hasDraft

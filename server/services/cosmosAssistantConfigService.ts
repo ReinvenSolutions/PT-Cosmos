@@ -6,9 +6,11 @@ import {
   DEFAULT_COSMOS_ASSISTANT_CONFIG,
   mergeCosmosAssistantConfig,
 } from "@shared/cosmosAssistantConfig";
+import { cosmosConfigFingerprint } from "@shared/cosmosKnowledgeArchive";
 import { storage } from "../storage";
 import { cache } from "../utils/cache";
 import { sanitizeCosmosAssistantNotes } from "../utils/sanitize";
+import { recordCosmosRevision } from "./cosmosKnowledgeArchive";
 
 const CACHE_KEY = "cosmos-assistant-config";
 
@@ -46,6 +48,26 @@ export async function setCosmosAssistantConfig(
     ...input,
     strategicContext: sanitizeCosmosAssistantNotes(input.strategicContext) ?? "",
   });
+
+  const current = await getCosmosAssistantConfig();
+  if (current.updatedAt && cosmosConfigFingerprint(current) !== cosmosConfigFingerprint(sanitized)) {
+    await recordCosmosRevision({
+      scope: "config",
+      action: "save",
+      entityId: COSMOS_ASSISTANT_CONFIG_KEY,
+      label: "Personalidad y reglas",
+      payload: JSON.stringify({
+        identity: current.identity,
+        personality: current.personality,
+        userGreetingHint: current.userGreetingHint,
+        rules: current.rules,
+        strategicContext: current.strategicContext,
+        temperature: current.temperature,
+        maxTokens: current.maxTokens,
+        voice: current.voice,
+      } satisfies CosmosAssistantConfig),
+    });
+  }
 
   const payload: CosmosAssistantConfigResponse = {
     ...sanitized,
