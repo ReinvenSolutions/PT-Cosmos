@@ -3,6 +3,7 @@ import { useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { type Destination, formatUSD, formatDate } from "@shared/schema";
 import type { AvailabilityDay } from "@shared/availability";
+import { addDaysYmd, isTransatlanticEveDate, shiftLocalDate } from "@shared/transatlanticDay";
 
 type QuoteDestination = Destination & { availability?: AvailabilityDay[] };
 import { applyLandPortionDiscount, normalizeDiscountPercentage } from "@shared/discount";
@@ -23,6 +24,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -39,7 +41,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/contexts/AuthContext";
 import { DatePicker } from "@/components/ui/date-picker";
 import { isTuesday } from "date-fns";
-import { isTurkeyHoliday } from "@/lib/turkey-holidays";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { PDFLoadingModal } from "@/components/pdf-loading-modal";
 import { trackQuote } from "@/lib/tracking";
@@ -88,9 +89,18 @@ import {
 } from "@/lib/cosmos-actions";
 import {
   applySelectedUpgradesMap,
+  buildSelectedUpgradesMap,
+  ensureUniqueUpgradeCodes,
   isGranTourEuropaName,
   isItaliaTuristicaName,
   isTurkeyEsencialName,
+  isUpgradeSelected,
+  readUpgradeCodes,
+  selectedUpgradeCost,
+  toggleUpgradeCode,
+  upgradesForPlan,
+  writeUpgradeCodes,
+  type UpgradeSelection,
 } from "@shared/cosmosQuoteUpgrades";
 
 // WhatsApp Icon Component
@@ -305,6 +315,7 @@ export default function QuoteSummary() {
   const { user } = useAuth();
   const [selectedDestinations, setSelectedDestinations] = useState<string[]>([]);
   const [startDate, setStartDate] = useState<Date | undefined>(undefined);
+  const [transatlanticEnabled, setTransatlanticEnabled] = useState(false);
   const [outboundImages, setOutboundImages] = useState<string[]>([]);
   const [returnImages, setReturnImages] = useState<string[]>([]);
   const [domesticImagesByDest, setDomesticImagesByDest] = useState<Record<string, string[]>>({});
@@ -330,10 +341,10 @@ export default function QuoteSummary() {
   const [domesticHoldBaggage, setDomesticHoldBaggage] = useState(false);
   const [connectionCabinBaggage, setConnectionCabinBaggage] = useState(false);
   const [connectionHoldBaggage, setConnectionHoldBaggage] = useState(false);
-  const [turkeyUpgrade, setTurkeyUpgrade] = useState<string>("");
-  const [italiaUpgrade, setItaliaUpgrade] = useState<string>("");
-  const [granTourUpgrade, setGranTourUpgrade] = useState<string>("");
-  const [otherDestUpgrades, setOtherDestUpgrades] = useState<Record<string, string>>({});
+  const [turkeyUpgrade, setTurkeyUpgrade] = useState<string[]>([]);
+  const [italiaUpgrade, setItaliaUpgrade] = useState<string[]>([]);
+  const [granTourUpgrade, setGranTourUpgrade] = useState<string[]>([]);
+  const [otherDestUpgrades, setOtherDestUpgrades] = useState<Record<string, string[]>>({});
   const [finalPrice, setFinalPrice] = useState("");
   const [taxesFeesConfig, setTaxesFeesConfig] = useState<QuoteFeesConfig>(EMPTY_QUOTE_FEES_CONFIG);
   const [minPayment, setMinPayment] = useState("");
@@ -347,8 +358,7 @@ export default function QuoteSummary() {
     async () => undefined,
   );
   const destinationsRef = useRef<Destination[]>([]);
-  const pendingUpgradePatchRef = useRef<Record<string, string> | null>(null);
-  const appliedUpgradePatchKeyRef = useRef("");
+  const pendingUpgradePatchRef = useRef<Record<string, UpgradeSelection>>({});
   const quoteMoneyRef = useRef({
     flightsCurrency: "USD" as CosmosMoneyCurrency,
     assistanceCurrency: "USD" as CosmosMoneyCurrency,
@@ -379,20 +389,32 @@ export default function QuoteSummary() {
   });
   destinationsRef.current = destinations;
 
-  const applyUpgradePatch = useCallback((map: Record<string, string>) => {
-    pendingUpgradePatchRef.current = {
-      ...(pendingUpgradePatchRef.current ?? {}),
-      ...map,
-    };
+  const applyIncomingUpgrade = (current: string[], incoming: UpgradeSelection) => {
+    if (Array.isArray(incoming)) return readUpgradeCodes(incoming);
+    const text = typeof incoming === "string" ? incoming.trim() : "";
+    if (!text) return [];
+    return toggleUpgradeCode(current, text, true);
+  };
+
+  const applyUpgradePatch = useCallback((map: Record<string, UpgradeSelection>) => {
     const dests = destinationsRef.current;
-    const pending = pendingUpgradePatchRef.current;
-    const key = `${JSON.stringify(pending)}|${dests.map((d) => d.id).sort().join(",")}`;
-    if (!dests.length || appliedUpgradePatchKeyRef.current === key) return;
-    appliedUpgradePatchKeyRef.current = key;
-    const split = applySelectedUpgradesMap(pending, dests);
-    if (split.turkeyUpgrade !== undefined) setTurkeyUpgrade(split.turkeyUpgrade);
-    if (split.italiaUpgrade !== undefined) setItaliaUpgrade(split.italiaUpgrade);
-    if (split.granTourUpgrade !== undefined) setGranTourUpgrade(split.granTourUpgrade);
+    if (!dests.length) {
+      pendingUpgradePatchRef.current = { ...pendingUpgradePatchRef.current, ...map };
+      return;
+    }
+    const split = applySelectedUpgradesMap(map, dests);
+    if (split.turkeyUpgrade !== undefined) {
+      const raw = map[dests.find((dest) => isTurkeyEsencialName(dest.name))?.id ?? ""] ?? split.turkeyUpgrade;
+      setTurkeyUpgrade((prev) => applyIncomingUpgrade(prev, raw));
+    }
+    if (split.italiaUpgrade !== undefined) {
+      const raw = map[dests.find((dest) => isItaliaTuristicaName(dest.name))?.id ?? ""] ?? split.italiaUpgrade;
+      setItaliaUpgrade((prev) => applyIncomingUpgrade(prev, raw));
+    }
+    if (split.granTourUpgrade !== undefined) {
+      const raw = map[dests.find((dest) => isGranTourEuropaName(dest.name))?.id ?? ""] ?? split.granTourUpgrade;
+      setGranTourUpgrade((prev) => applyIncomingUpgrade(prev, raw));
+    }
     setOtherDestUpgrades((prev) => {
       const next = { ...prev };
       for (const dest of dests) {
@@ -404,16 +426,25 @@ export default function QuoteSummary() {
           delete next[dest.id];
         }
       }
-      for (const [id, code] of Object.entries(split.otherDestUpgrades)) {
-        if (!code) delete next[id];
-        else next[id] = code;
+      for (const [id, codes] of Object.entries(split.otherDestUpgrades)) {
+        if (!codes.length) delete next[id];
+        else next[id] = applyIncomingUpgrade(prev[id] ?? [], map[id] ?? codes);
+      }
+      for (const [id, value] of Object.entries(map)) {
+        if (dests.some((dest) => dest.id === id)) continue;
+        const codes = applyIncomingUpgrade(prev[id] ?? [], value);
+        if (codes.length) next[id] = codes;
+        else delete next[id];
       }
       return next;
     });
   }, []);
 
   useEffect(() => {
-    if (pendingUpgradePatchRef.current) applyUpgradePatch(pendingUpgradePatchRef.current);
+    const pending = pendingUpgradePatchRef.current;
+    if (!Object.keys(pending).length) return;
+    pendingUpgradePatchRef.current = {};
+    applyUpgradePatch(pending);
   }, [destinations, applyUpgradePatch]);
 
   const { data: clients = [], isLoading: clientsLoading } = useQuery<Client[]>({
@@ -503,11 +534,12 @@ export default function QuoteSummary() {
       minPayment?: string;
       minPaymentPercent?: number;
       customFilename?: string;
-      turkeyUpgrade?: string;
-      italiaUpgrade?: string;
-      granTourUpgrade?: string;
-      otherDestUpgrades?: Record<string, string>;
-      selectedUpgrades?: Record<string, string>;
+      turkeyUpgrade?: string | string[];
+      italiaUpgrade?: string | string[];
+      granTourUpgrade?: string | string[];
+      otherDestUpgrades?: Record<string, string | string[]>;
+      selectedUpgrades?: Record<string, string | string[]>;
+      transatlanticEnabled?: boolean;
     }) => {
       const { destinations: destIds, startDate: start, connectionFlightSegments: savedSegs } = parsed;
       if (!Array.isArray(destIds) || !destIds.length) return false;
@@ -537,6 +569,7 @@ export default function QuoteSummary() {
       } else {
         setStartDate(undefined);
       }
+      setTransatlanticEnabled(parsed.transatlanticEnabled === true);
       if (typeof parsed.passengers === "number" && parsed.passengers >= 1) {
         setPassengers(parsed.passengers);
       }
@@ -568,11 +601,15 @@ export default function QuoteSummary() {
         }
       }
       if (typeof parsed.customFilename === "string") setCustomFilename(parsed.customFilename);
-      if (typeof parsed.turkeyUpgrade === "string") setTurkeyUpgrade(parsed.turkeyUpgrade);
-      if (typeof parsed.italiaUpgrade === "string") setItaliaUpgrade(parsed.italiaUpgrade);
-      if (typeof parsed.granTourUpgrade === "string") setGranTourUpgrade(parsed.granTourUpgrade);
+      if (parsed.turkeyUpgrade != null) setTurkeyUpgrade(readUpgradeCodes(parsed.turkeyUpgrade));
+      if (parsed.italiaUpgrade != null) setItaliaUpgrade(readUpgradeCodes(parsed.italiaUpgrade));
+      if (parsed.granTourUpgrade != null) setGranTourUpgrade(readUpgradeCodes(parsed.granTourUpgrade));
       if (parsed.otherDestUpgrades && typeof parsed.otherDestUpgrades === "object") {
-        setOtherDestUpgrades(parsed.otherDestUpgrades);
+        setOtherDestUpgrades(
+          Object.fromEntries(
+            Object.entries(parsed.otherDestUpgrades).map(([id, value]) => [id, readUpgradeCodes(value)]),
+          ),
+        );
       }
       if (parsed.selectedUpgrades && Object.keys(parsed.selectedUpgrades).length) {
         applyUpgradePatch(parsed.selectedUpgrades);
@@ -610,13 +647,14 @@ export default function QuoteSummary() {
         setFinalPrice("");
         setMinPayment("");
         setCustomFilename("");
-        setTurkeyUpgrade("");
-        setItaliaUpgrade("");
-        setGranTourUpgrade("");
+        setTurkeyUpgrade([]);
+        setItaliaUpgrade([]);
+        setGranTourUpgrade([]);
         setOtherDestUpgrades({});
         setInputCurrencyFlights("USD");
         setInputCurrencyAssistance("USD");
         setInputCurrencyFinal("USD");
+        setTransatlanticEnabled(false);
       }
       setSelectedDestinations(detail.destinations);
       if (detail.startDate) {
@@ -761,26 +799,24 @@ export default function QuoteSummary() {
           finalPriceCurrency: inputCurrencyFinal,
           minPayment,
           customFilename,
-          turkeyUpgrade,
-          italiaUpgrade,
-          granTourUpgrade,
+          turkeyUpgrade: writeUpgradeCodes(turkeyUpgrade),
+          italiaUpgrade: writeUpgradeCodes(italiaUpgrade),
+          granTourUpgrade: writeUpgradeCodes(granTourUpgrade),
           otherDestUpgrades,
-          selectedUpgrades: (() => {
-            const map: Record<string, string> = { ...otherDestUpgrades };
-            for (const dest of destinations) {
-              if (!selectedDestinations.includes(dest.id)) continue;
-              if (isTurkeyEsencialName(dest.name) && turkeyUpgrade) map[dest.id] = turkeyUpgrade;
-              else if (isItaliaTuristicaName(dest.name) && italiaUpgrade) map[dest.id] = italiaUpgrade;
-              else if (isGranTourEuropaName(dest.name) && granTourUpgrade) map[dest.id] = granTourUpgrade;
-            }
-            return Object.keys(map).length ? map : undefined;
-          })(),
+          transatlanticEnabled,
+          selectedUpgrades: buildSelectedUpgradesMap({
+            dests: destinations.filter((dest) => selectedDestinations.includes(dest.id)),
+            turkey: turkeyUpgrade,
+            italia: italiaUpgrade,
+            granTour: granTourUpgrade,
+            other: otherDestUpgrades,
+          }),
         }),
       );
     } catch {
       /* ignore */
     }
-  }, [selectedDestinations, startDate, connectionSegments, domesticImagesByDest, passengers, originCity, flightsCost, inputCurrencyFlights, assistanceCost, inputCurrencyAssistance, finalPrice, inputCurrencyFinal, minPayment, customFilename, turkeyUpgrade, italiaUpgrade, granTourUpgrade, otherDestUpgrades, destinations]);
+  }, [selectedDestinations, startDate, connectionSegments, domesticImagesByDest, passengers, originCity, flightsCost, inputCurrencyFlights, assistanceCost, inputCurrencyAssistance, finalPrice, inputCurrencyFinal, minPayment, customFilename, turkeyUpgrade, italiaUpgrade, granTourUpgrade, otherDestUpgrades, destinations, transatlanticEnabled]);
 
   useEffect(() => {
     if (!quoteSessionHydratedRef.current) return;
@@ -868,18 +904,26 @@ export default function QuoteSummary() {
     setFlightsCost("");
     setAssistanceCost("");
     setOriginCity("");
-    setTurkeyUpgrade("");
-    setItaliaUpgrade("");
-    setGranTourUpgrade("");
+    setTurkeyUpgrade([]);
+    setItaliaUpgrade([]);
+    setGranTourUpgrade([]);
     setOtherDestUpgrades({});
     setMinPayment("");
   }, [bloqueoPlan?.id]);
 
   useEffect(() => {
     if (!bloqueoPlan?.bloqueoSalidaFecha || !quoteSessionHydratedRef.current) return;
-    const [y, m, d] = bloqueoPlan.bloqueoSalidaFecha.split("-").map(Number);
-    setStartDate(new Date(y, m - 1, d));
-  }, [bloqueoPlan?.id, bloqueoPlan?.bloqueoSalidaFecha]);
+    const official = bloqueoPlan.bloqueoSalidaFecha;
+    const [y, m, d] = official.split("-").map(Number);
+    const officialDate = new Date(y, m - 1, d);
+    setStartDate((current) => {
+      if (!current) return officialDate;
+      const currentYmd = formatLocalYmd(current);
+      if (currentYmd === official) return current;
+      if (transatlanticEnabled && currentYmd === addDaysYmd(official, -1)) return current;
+      return officialDate;
+    });
+  }, [bloqueoPlan?.id, bloqueoPlan?.bloqueoSalidaFecha, transatlanticEnabled, formatLocalYmd]);
 
   useEffect(() => {
     if (maxBloqueoPax == null || maxBloqueoPax <= 0) return;
@@ -932,23 +976,29 @@ export default function QuoteSummary() {
     });
   }, [selectedDestinations, selectedDests]);
 
-  const turkeyDestination = selectedDests.find((d) => d.name === "Turquía Esencial");
-  const turkeyUpgrades = turkeyDestination?.upgrades || [];
+  const turkeyDestination = selectedDests.find((d) => isTurkeyEsencialName(d.name));
+  const turkeyUpgrades = turkeyDestination
+    ? ensureUniqueUpgradeCodes(
+        upgradesForPlan({ name: turkeyDestination.name, upgrades: turkeyDestination.upgrades ?? null }),
+      )
+    : [];
 
   const hasItaliaTuristica = selectedDests.some((d) => d.name === "Italia Turística - Euro Express");
   const italiaDestination = selectedDests.find((d) => d.name === "Italia Turística - Euro Express");
-  const italiaUpgrades = italiaDestination?.upgrades || [];
+  const italiaUpgrades = ensureUniqueUpgradeCodes(italiaDestination?.upgrades || []);
 
   const granTourDestination = selectedDests.find((d) => d.name === "Gran Tour de Europa");
-  const granTourUpgrades = granTourDestination?.upgrades || [];
+  const granTourUpgrades = ensureUniqueUpgradeCodes(granTourDestination?.upgrades || []);
 
-  const destsWithUpgradesOther = selectedDests.filter(
-    (d) =>
-      (d.upgrades?.length || 0) > 0 &&
-      d.name !== "Turquía Esencial" &&
-      d.name !== "Italia Turística - Euro Express" &&
-      d.name !== "Gran Tour de Europa"
-  );
+  const destsWithUpgradesOther = selectedDests
+    .filter(
+      (d) =>
+        (d.upgrades?.length || 0) > 0 &&
+        d.name !== "Turquía Esencial" &&
+        d.name !== "Italia Turística - Euro Express" &&
+        d.name !== "Gran Tour de Europa",
+    )
+    .map((d) => ({ ...d, upgrades: ensureUniqueUpgradeCodes(d.upgrades || []) }));
 
   const hasAllowedDaysRestriction = selectedDests.some((d) => d.allowedDays && d.allowedDays.length > 0);
   const allowedDaysDestination = selectedDests.find((d) => d.allowedDays && d.allowedDays.length > 0);
@@ -967,13 +1017,18 @@ export default function QuoteSummary() {
     return allowedDays.includes(dayNames[dayOfWeek]);
   };
 
-  const disableDates = (date: Date) => {
-    if (date < new Date(new Date().setHours(0, 0, 0, 0))) {
-      return true;
-    }
+  const isPastDate = (date: Date) => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const day = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    return day < today;
+  };
+
+  const isOfficialDeparture = (date: Date) => {
+    if (isPastDate(date)) return false;
 
     if (bloqueoPlan?.bloqueoSalidaFecha) {
-      return formatLocalYmd(date) !== bloqueoPlan.bloqueoSalidaFecha;
+      return formatLocalYmd(date) === bloqueoPlan.bloqueoSalidaFecha;
     }
 
     const plansWithAvailability = selectedDests.filter((dest) => (dest.availability?.length ?? 0) > 0);
@@ -982,72 +1037,74 @@ export default function QuoteSummary() {
       const hasOpenSlots = plansWithAvailability.every((dest) =>
         dest.availability?.some((day) => day.date === dateStr && day.slots > 0),
       );
-      if (!hasOpenSlots) return true;
+      if (!hasOpenSlots) return false;
     }
 
     if (hasAllowedDaysRestriction && allowedDaysDestination?.allowedDays) {
-      // If priceTiers exist with specific dates, only allow those exact dates
       if (allowedDaysDestination.priceTiers && allowedDaysDestination.priceTiers.length > 0) {
-        const dateStr = date.toISOString().split('T')[0];
-
-        // Check if this exact date exists in priceTiers
-        const hasExactDate = allowedDaysDestination.priceTiers.some(tier => tier.endDate === dateStr);
-
-        // Only enable dates that are in the priceTiers list
-        return !hasExactDate;
+        const dateStr = date.toISOString().split("T")[0];
+        return allowedDaysDestination.priceTiers.some((tier) => tier.endDate === dateStr);
       }
-
-      // Otherwise, just check if it's an allowed day of the week
-      if (!isAllowedDay(date, allowedDaysDestination.allowedDays)) {
-        return true;
-      }
-
-      return false;
+      return isAllowedDay(date, allowedDaysDestination.allowedDays);
     }
 
-    // For Turkey Esencial, allow Tuesday (flight day) or Wednesday (direct arrival)
     if (hasTurkeyEsencial) {
-      if (isTurkeyHoliday(date)) {
-        return true;
-      }
       const dayOfWeek = date.getDay();
-      // Allow Tuesday (2) for Colombia flights and Wednesday (3) for direct arrivals
-      return !(dayOfWeek === 2 || dayOfWeek === 3);
+      return dayOfWeek === 2 || dayOfWeek === 3;
     }
 
-    // For Gran Tour de Europa, allow Sunday (flight day) or Monday (direct arrival)
     if (hasGranTourEuropa) {
       const dayOfWeek = date.getDay();
-      // Allow Sunday (0) for Colombia flights and Monday (1) for direct arrivals
-      return !(dayOfWeek === 0 || dayOfWeek === 1);
+      return dayOfWeek === 0 || dayOfWeek === 1;
     }
 
     if (hasTurkeyDestinations) {
-      return !isTuesday(date);
+      return isTuesday(date);
     }
 
-    return false;
+    return true;
   };
+
+  const isFlightEve = (date: Date) =>
+    transatlanticEnabled && isTransatlanticEveDate(date, isOfficialDeparture);
+
+  const disableDates = (date: Date) => !isOfficialDeparture(date) && !isFlightEve(date);
+
+  const handleTransatlanticChange = (enabled: boolean) => {
+    setTransatlanticEnabled(enabled);
+    if (enabled) return;
+    setStartDate((current) => {
+      if (!current) return current;
+      if (bloqueoPlan?.bloqueoSalidaFecha) {
+        const [year, month, day] = bloqueoPlan.bloqueoSalidaFecha.split("-").map(Number);
+        return new Date(year, month - 1, day);
+      }
+      if (isOfficialDeparture(current)) return current;
+      const next = shiftLocalDate(current, 1);
+      return isOfficialDeparture(next) ? next : undefined;
+    });
+  };
+
+  const selectedIsFlightEve = Boolean(startDate && isFlightEve(startDate));
+  const pricingDate = startDate && selectedIsFlightEve ? shiftLocalDate(startDate, 1) : startDate;
 
   const calculateEndDate = (): string => {
     if (!startDate || selectedDests.length === 0) return "";
 
     let totalDuration = selectedDests.reduce((sum, dest) => sum + (dest.duration || 0), 0);
-    if (selectedDests.some((d) => (d as { requiresExtraDay?: boolean }).requiresExtraDay === true)) totalDuration += 1;
+    if (selectedIsFlightEve) totalDuration += 1;
     if (totalDuration === 0) return "";
 
     const startDateStr = formatLocalYmd(startDate);
     const [year, month, day] = startDateStr.split("-").map(Number);
 
-    // Create a new date in local timezone
     const start = new Date(year, month - 1, day);
     const end = new Date(start);
     end.setDate(end.getDate() + totalDuration - 1);
 
-    // Format as YYYY-MM-DD
     const endYear = end.getFullYear();
-    const endMonth = String(end.getMonth() + 1).padStart(2, '0');
-    const endDay = String(end.getDate()).padStart(2, '0');
+    const endMonth = String(end.getMonth() + 1).padStart(2, "0");
+    const endDay = String(end.getDate()).padStart(2, "0");
 
     return `${endYear}-${endMonth}-${endDay}`;
   };
@@ -1057,7 +1114,7 @@ export default function QuoteSummary() {
   const calculateDisplayDuration = (): number => {
     if (!startDate || selectedDests.length === 0) return 0;
     let total = selectedDests.reduce((sum, dest) => sum + (dest.duration || 0), 0);
-    if (selectedDests.some((d) => (d as { requiresExtraDay?: boolean }).requiresExtraDay === true)) total += 1;
+    if (selectedIsFlightEve) total += 1;
     return total;
   };
 
@@ -1090,7 +1147,7 @@ export default function QuoteSummary() {
   };
 
   const landPortionPerPerson = selectedDests.reduce((sum, dest) => {
-    const price = getPriceForDate(dest, startDate);
+    const price = getPriceForDate(dest, pricingDate);
     return sum + price;
   }, 0);
 
@@ -1191,37 +1248,20 @@ export default function QuoteSummary() {
   const assistanceCostUSD = getUSDValue(assistanceCost, inputCurrencyAssistance);
   const flightsAndExtrasValue = flightsCostUSD + assistanceCostUSD;
 
-  const getTurkeyUpgradeCost = () => {
-    if (!hasTurkeyEsencial || !turkeyUpgrade) return 0;
-    if (turkeyUpgrades.length > 0) {
-      const upgrade = turkeyUpgrades.find((u) => u.code === turkeyUpgrade);
-      return upgrade ? Number(upgrade.price) : 0;
-    }
-    if (turkeyUpgrade === "option1") return 500;
-    if (turkeyUpgrade === "option2") return 770;
-    if (turkeyUpgrade === "option3") return 1100;
-    return 0;
-  };
+  const getTurkeyUpgradeCost = () =>
+    hasTurkeyEsencial ? selectedUpgradeCost(turkeyUpgrades, turkeyUpgrade) : 0;
 
-  const getItaliaUpgradeCost = () => {
-    if (!hasItaliaTuristica || !italiaUpgrade) return 0;
-    const upgrade = italiaUpgrades.find(u => u.code === italiaUpgrade);
-    return upgrade ? Number(upgrade.price) : 0;
-  };
+  const getItaliaUpgradeCost = () =>
+    hasItaliaTuristica ? selectedUpgradeCost(italiaUpgrades, italiaUpgrade) : 0;
 
-  const getGranTourUpgradeCost = () => {
-    if (!hasGranTourEuropa || !granTourUpgrade) return 0;
-    const upgrade = granTourUpgrades.find(u => u.code === granTourUpgrade);
-    return upgrade ? Number(upgrade.price) : 0;
-  };
+  const getGranTourUpgradeCost = () =>
+    hasGranTourEuropa ? selectedUpgradeCost(granTourUpgrades, granTourUpgrade) : 0;
 
   const getOtherUpgradesCost = () =>
-    destsWithUpgradesOther.reduce((sum, d) => {
-      const code = otherDestUpgrades[d.id];
-      if (!code) return sum;
-      const u = d.upgrades?.find((x) => x.code === code);
-      return sum + (u ? Number(u.price) : 0);
-    }, 0);
+    destsWithUpgradesOther.reduce(
+      (sum, dest) => sum + selectedUpgradeCost(dest.upgrades ?? [], otherDestUpgrades[dest.id]),
+      0,
+    );
 
   const turkeyUpgradeCost = getTurkeyUpgradeCost();
   const italiaUpgradeCost = getItaliaUpgradeCost();
@@ -1558,16 +1598,16 @@ export default function QuoteSummary() {
       domesticHoldBaggage,
       connectionCabinBaggage,
       connectionHoldBaggage,
-      turkeyUpgrade: turkeyUpgrade || null,
-      italiaUpgrade: italiaUpgrade || null,
-      granTourUpgrade: granTourUpgrade || null,
-      selectedUpgrades: (() => {
-        const map: Record<string, string> = { ...otherDestUpgrades };
-        if (turkeyDestination && turkeyUpgrade) map[turkeyDestination.id] = turkeyUpgrade;
-        if (italiaDestination && italiaUpgrade) map[italiaDestination.id] = italiaUpgrade;
-        if (granTourDestination && granTourUpgrade) map[granTourDestination.id] = granTourUpgrade;
-        return Object.keys(map).length > 0 ? map : undefined;
-      })(),
+      turkeyUpgrade: writeUpgradeCodes(turkeyUpgrade),
+      italiaUpgrade: writeUpgradeCodes(italiaUpgrade),
+      granTourUpgrade: writeUpgradeCodes(granTourUpgrade),
+      selectedUpgrades: buildSelectedUpgradesMap({
+        dests: selectedDests,
+        turkey: turkeyUpgrade,
+        italia: italiaUpgrade,
+        granTour: granTourUpgrade,
+        other: otherDestUpgrades,
+      }),
       trm: effectiveTrm > 0 ? effectiveTrm : null,
       customFilename: customFilename.trim() || null,
       minPayment: payloadMinPayment,
@@ -1578,11 +1618,12 @@ export default function QuoteSummary() {
       taxesAndFees: taxesFeesConfig.cardFeeEnabled
         ? normalizeQuoteFeesConfig(taxesFeesConfig)
         : null,
+      transatlanticExtraDay: selectedIsFlightEve,
       destinations: selectedDests.map((dest) => ({
         destinationId: dest.id,
         startDate: startDate ? formatLocalYmd(startDate) : "",
         passengers: passengers,
-        price: getPriceForDate(dest, startDate),
+        price: getPriceForDate(dest, pricingDate),
       })),
     };
 
@@ -1733,16 +1774,16 @@ export default function QuoteSummary() {
           connectionCabinBaggage,
           connectionHoldBaggage,
           passengers,
-          turkeyUpgrade: turkeyUpgrade || null,
-          italiaUpgrade: italiaUpgrade || null,
-          granTourUpgrade: granTourUpgrade || null,
-          selectedUpgrades: (() => {
-            const map: Record<string, string> = { ...otherDestUpgrades };
-            if (turkeyDestination && turkeyUpgrade) map[turkeyDestination.id] = turkeyUpgrade;
-            if (italiaDestination && italiaUpgrade) map[italiaDestination.id] = italiaUpgrade;
-            if (granTourDestination && granTourUpgrade) map[granTourDestination.id] = granTourUpgrade;
-            return Object.keys(map).length > 0 ? map : undefined;
-          })(),
+          turkeyUpgrade: writeUpgradeCodes(turkeyUpgrade),
+          italiaUpgrade: writeUpgradeCodes(italiaUpgrade),
+          granTourUpgrade: writeUpgradeCodes(granTourUpgrade),
+          selectedUpgrades: buildSelectedUpgradesMap({
+            dests: selectedDests,
+            turkey: turkeyUpgrade,
+            italia: italiaUpgrade,
+            granTour: granTourUpgrade,
+            other: otherDestUpgrades,
+          }),
           trm: effectiveTrm > 0 ? effectiveTrm : null,
           grandTotalCOP: effectiveTrm > 0 ? grandTotalCOP : null,
           finalPrice: payloadFinalPrice,
@@ -1751,6 +1792,7 @@ export default function QuoteSummary() {
           customFilename: customFilename.trim() || null,
           minPayment: payloadMinPayment,
           minPaymentCOP: payloadMinPaymentCOP,
+          transatlanticExtraDay: selectedIsFlightEve,
         }),
       });
 
@@ -1875,7 +1917,7 @@ export default function QuoteSummary() {
                         <SortableQuoteDestinationRow
                           dest={dest}
                           effectiveTrm={effectiveTrm}
-                          landPricePerPerson={getPriceForDate(dest, startDate)}
+                          landPricePerPerson={getPriceForDate(dest, pricingDate)}
                           discountPercentage={userDiscountPercentage}
                         />
                       </div>
@@ -1885,7 +1927,7 @@ export default function QuoteSummary() {
               ) : (
                 selectedDests.map((dest) => {
                   const imageUrl = getDestinationImage(dest);
-                  const landPricePerPerson = getPriceForDate(dest, startDate);
+                  const landPricePerPerson = getPriceForDate(dest, pricingDate);
 
                   return (
                     <div key={dest.id} className="flex gap-4 p-3 bg-accent/50 rounded-lg border border-border">
@@ -2015,7 +2057,8 @@ export default function QuoteSummary() {
                               ? "Selecciona un martes"
                               : "Selecciona una fecha"
                   }
-                  disabled={bloqueoPlan ? () => true : disableDates}
+                  disabled={bloqueoPlan && !transatlanticEnabled ? () => true : disableDates}
+                  isFlightEve={isFlightEve}
                   availability={selectedDests.flatMap((dest) =>
                     (dest.availability ?? []).map((day) => ({
                       ...day,
@@ -2034,7 +2077,8 @@ export default function QuoteSummary() {
                   }
                 />
                 </div>
-                <div className="mt-3 space-y-1" data-cosmos-target="quote.passengers">
+                <div className="mt-3 flex flex-wrap items-end gap-6">
+                  <div className="space-y-1" data-cosmos-target="quote.passengers">
                   <Label className="text-sm">
                     Pasajeros
                     {bloqueoPlan && maxBloqueoPax != null && maxBloqueoPax > 0
@@ -2071,6 +2115,15 @@ export default function QuoteSummary() {
                       data-testid="input-passengers"
                     />
                   )}
+                  </div>
+                  <label className="flex items-center gap-2.5 cursor-pointer pb-2">
+                    <Switch
+                      checked={transatlanticEnabled}
+                      onCheckedChange={handleTransatlanticChange}
+                      aria-label="Día adicional transatlántico"
+                    />
+                    <span className="text-sm font-medium text-foreground">Día adicional transatlántico</span>
+                  </label>
                 </div>
 
                 {!bloqueoPdfOnly &&
@@ -2089,6 +2142,9 @@ export default function QuoteSummary() {
                           {hasTurkeyEsencial && (
                             <li>La etiqueta de vuelo marca la salida desde Colombia</li>
                           )}
+                          {transatlanticEnabled && (
+                            <li>El avión es el día anterior a una salida. Si lo eliges, el viaje suma ese día y el precio sigue siendo el de la salida oficial</li>
+                          )}
                         </ul>
                       </div>
                     </div>
@@ -2103,6 +2159,7 @@ export default function QuoteSummary() {
                 {endDate && (
                   <p className="text-xs text-muted-foreground mt-1">
                     Duración total: {displayDuration} días de viaje
+                    {selectedIsFlightEve && <span className="text-sky-700 dark:text-sky-300"> (incluye el día de vuelo transatlántico)</span>}
                     {hasTurkeyDestinations && <span className="text-price-accent"> (incluye día de vuelo a Turquía)</span>}
                   </p>
                 )}
@@ -2111,7 +2168,7 @@ export default function QuoteSummary() {
           </CardContent>
         </Card>
 
-        {!bloqueoPdfOnly && hasTurkeyEsencial && (turkeyUpgrades.length > 0 ? (
+        {!bloqueoPdfOnly && hasTurkeyEsencial && turkeyUpgrades.length > 0 && (
           <Card className="mb-6 border-orange-200" data-cosmos-target="quote.upgrades">
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-price-accent">
@@ -2121,15 +2178,17 @@ export default function QuoteSummary() {
             </CardHeader>
             <CardContent>
               <p className="text-sm text-muted-foreground mb-4">
-                Selecciona una opción para mejorar tu experiencia en Turquía:
+                Puedes elegir una o varias mejoras:
               </p>
               <div className="space-y-3">
-                {turkeyUpgrades.map((upgrade) => (
-                  <div key={upgrade.code} className="flex items-start space-x-3 p-3 rounded-lg border border-gray-200 hover-elevate">
+                {turkeyUpgrades.map((upgrade, index) => (
+                  <div key={`${upgrade.code}-${index}`} className="flex items-start space-x-3 p-3 rounded-lg border border-gray-200 hover-elevate">
                     <Checkbox
                       id={`upgrade-${upgrade.code}`}
-                      checked={turkeyUpgrade === upgrade.code}
-                      onCheckedChange={(checked) => setTurkeyUpgrade(checked ? upgrade.code : "")}
+                      checked={isUpgradeSelected(turkeyUpgrade, upgrade.code)}
+                      onCheckedChange={(checked) =>
+                        setTurkeyUpgrade((prev) => toggleUpgradeCode(prev, upgrade.code, checked === true))
+                      }
                       data-testid={`checkbox-upgrade-${upgrade.code}`}
                     />
                     <div className="flex-1">
@@ -2144,75 +2203,16 @@ export default function QuoteSummary() {
                   </div>
                 ))}
               </div>
-              {turkeyUpgrade && (
+              {turkeyUpgrade.length > 0 && (
                 <div className="mt-4 p-3 bg-orange-50 dark:bg-orange-950/40 rounded-lg border border-orange-200 dark:border-orange-700/50">
                   <p className="text-sm font-semibold text-orange-700 dark:text-orange-300">
-                    Mejora seleccionada: +US$ {formatUSD(turkeyUpgradeCost)}
+                    Mejoras seleccionadas: +US$ {formatUSD(turkeyUpgradeCost)}
                   </p>
                 </div>
               )}
             </CardContent>
           </Card>
-        ) : (
-          <Card className="mb-6 border-orange-200" data-cosmos-target="quote.upgrades">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-price-accent">
-                <Star className="w-5 h-5" />
-                Mejora tu Plan Turquía Esencial
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <p className="text-sm text-muted-foreground mb-4">
-                Selecciona una opción para mejorar tu experiencia en Turquía:
-              </p>
-              <div className="space-y-3">
-                <div className="flex items-start space-x-3 p-3 rounded-lg border border-gray-200 hover-elevate">
-                  <Checkbox
-                    id="upgrade-option1"
-                    checked={turkeyUpgrade === "option1"}
-                    onCheckedChange={(checked) => setTurkeyUpgrade(checked ? "option1" : "")}
-                    data-testid="checkbox-upgrade-option1"
-                  />
-                  <div className="flex-1">
-                    <label htmlFor="upgrade-option1" className="font-semibold cursor-pointer">+ 500 USD</label>
-                    <p className="text-sm text-muted-foreground">8 almuerzos + Tour por el Bósforo + Tour Estambul Clásico</p>
-                  </div>
-                </div>
-                <div className="flex items-start space-x-3 p-3 rounded-lg border border-gray-200 hover-elevate">
-                  <Checkbox
-                    id="upgrade-option2"
-                    checked={turkeyUpgrade === "option2"}
-                    onCheckedChange={(checked) => setTurkeyUpgrade(checked ? "option2" : "")}
-                    data-testid="checkbox-upgrade-option2"
-                  />
-                  <div className="flex-1">
-                    <label htmlFor="upgrade-option2" className="font-semibold cursor-pointer">+ 770 USD</label>
-                    <p className="text-sm text-muted-foreground">Hotel céntrico Estambul + 8 almuerzos + Tour por el Bósforo + Tour Estambul Clásico</p>
-                  </div>
-                </div>
-                <div className="flex items-start space-x-3 p-3 rounded-lg border border-gray-200 hover-elevate">
-                  <Checkbox
-                    id="upgrade-option3"
-                    checked={turkeyUpgrade === "option3"}
-                    onCheckedChange={(checked) => setTurkeyUpgrade(checked ? "option3" : "")}
-                    data-testid="checkbox-upgrade-option3"
-                  />
-                  <div className="flex-1">
-                    <label htmlFor="upgrade-option3" className="font-semibold cursor-pointer">+ 1,100 USD</label>
-                    <p className="text-sm text-muted-foreground">Hotel céntrico Estambul + Hotel cueva Capadocia + 8 almuerzos + Tour por el Bósforo + Tour Estambul Clásico</p>
-                  </div>
-                </div>
-              </div>
-              {turkeyUpgrade && (
-                <div className="mt-4 p-3 bg-orange-50 dark:bg-orange-950/40 rounded-lg border border-orange-200 dark:border-orange-700/50">
-                  <p className="text-sm font-semibold text-orange-700 dark:text-orange-300">
-                    Mejora seleccionada: +US$ {formatUSD(turkeyUpgradeCost)}
-                  </p>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        ))}
+        )}
 
         {!bloqueoPdfOnly && hasItaliaTuristica && italiaUpgrades.length > 0 && (
           <Card className="mb-6 border-primary/30" data-cosmos-target="quote.upgrades">
@@ -2224,18 +2224,20 @@ export default function QuoteSummary() {
             </CardHeader>
             <CardContent>
               <p className="text-sm text-muted-foreground mb-4">
-                Selecciona una opción para mejorar tu experiencia en Italia:
+                Puedes elegir una o varias mejoras:
               </p>
               <div className="space-y-3">
-                {italiaUpgrades.map((upgrade) => (
-                  <div key={upgrade.code} className="flex items-start space-x-3 p-3 rounded-lg border border-gray-200 hover-elevate">
+                {italiaUpgrades.map((upgrade, index) => (
+                  <div key={`${upgrade.code}-${index}`} className="flex items-start space-x-3 p-3 rounded-lg border border-gray-200 hover-elevate">
                     <Checkbox
-                      id={`upgrade-${upgrade.code}`}
-                      checked={italiaUpgrade === upgrade.code}
-                      onCheckedChange={(checked) => setItaliaUpgrade(checked ? upgrade.code : "")}
+                      id={`italia-upgrade-${upgrade.code}`}
+                      checked={isUpgradeSelected(italiaUpgrade, upgrade.code)}
+                      onCheckedChange={(checked) =>
+                        setItaliaUpgrade((prev) => toggleUpgradeCode(prev, upgrade.code, checked === true))
+                      }
                     />
                     <div className="flex-1">
-                      <label htmlFor={`upgrade-${upgrade.code}`} className="font-semibold cursor-pointer">
+                      <label htmlFor={`italia-upgrade-${upgrade.code}`} className="font-semibold cursor-pointer">
                         + {formatUSD(Number(upgrade.price))} USD
                       </label>
                       <p className="text-sm text-muted-foreground">
@@ -2246,10 +2248,10 @@ export default function QuoteSummary() {
                   </div>
                 ))}
               </div>
-              {italiaUpgrade && (
+              {italiaUpgrade.length > 0 && (
                 <div className="mt-4 p-3 bg-accent rounded-lg border border-border">
                   <p className="text-sm font-semibold text-accent-foreground">
-                    Mejora seleccionada: +US$ {formatUSD(italiaUpgradeCost)}
+                    Mejoras seleccionadas: +US$ {formatUSD(italiaUpgradeCost)}
                   </p>
                 </div>
               )}
@@ -2267,18 +2269,18 @@ export default function QuoteSummary() {
             </CardHeader>
             <CardContent>
               <p className="text-sm text-muted-foreground mb-4">
-                Selecciona una opción para mejorar tu experiencia:
+                Puedes elegir una o varias mejoras:
               </p>
               <div className="space-y-3">
-                {dest.upgrades?.map((upgrade) => (
-                  <div key={upgrade.code} className="flex items-start space-x-3 p-3 rounded-lg border border-gray-200 hover-elevate">
+                {dest.upgrades?.map((upgrade, index) => (
+                  <div key={`${upgrade.code}-${index}`} className="flex items-start space-x-3 p-3 rounded-lg border border-gray-200 hover-elevate">
                     <Checkbox
                       id={`upgrade-${dest.id}-${upgrade.code}`}
-                      checked={otherDestUpgrades[dest.id] === upgrade.code}
+                      checked={isUpgradeSelected(otherDestUpgrades[dest.id], upgrade.code)}
                       onCheckedChange={(checked) =>
                         setOtherDestUpgrades((prev) => ({
                           ...prev,
-                          [dest.id]: checked ? upgrade.code : "",
+                          [dest.id]: toggleUpgradeCode(prev[dest.id], upgrade.code, checked === true),
                         }))
                       }
                     />
@@ -2294,10 +2296,10 @@ export default function QuoteSummary() {
                   </div>
                 ))}
               </div>
-              {otherDestUpgrades[dest.id] && (
+              {(otherDestUpgrades[dest.id]?.length ?? 0) > 0 && (
                 <div className="mt-4 p-3 bg-accent rounded-lg border border-border">
                   <p className="text-sm font-semibold text-accent-foreground">
-                    Mejora seleccionada: +US$ {formatUSD(Number(dest.upgrades?.find((u) => u.code === otherDestUpgrades[dest.id])?.price) || 0)}
+                    Mejoras seleccionadas: +US$ {formatUSD(selectedUpgradeCost(dest.upgrades ?? [], otherDestUpgrades[dest.id]))}
                   </p>
                 </div>
               )}
@@ -2315,15 +2317,17 @@ export default function QuoteSummary() {
             </CardHeader>
             <CardContent>
               <p className="text-sm text-muted-foreground mb-4">
-                Selecciona una opción para mejorar tu experiencia en Europa:
+                Puedes elegir una o varias mejoras:
               </p>
               <div className="space-y-3">
-                {granTourUpgrades.map((upgrade) => (
-                  <div key={upgrade.code} className="flex items-start space-x-3 p-3 rounded-lg border border-gray-200 hover-elevate">
+                {granTourUpgrades.map((upgrade, index) => (
+                  <div key={`${upgrade.code}-${index}`} className="flex items-start space-x-3 p-3 rounded-lg border border-gray-200 hover-elevate">
                     <Checkbox
                       id={`grantour-upgrade-${upgrade.code}`}
-                      checked={granTourUpgrade === upgrade.code}
-                      onCheckedChange={(checked) => setGranTourUpgrade(checked ? upgrade.code : "")}
+                      checked={isUpgradeSelected(granTourUpgrade, upgrade.code)}
+                      onCheckedChange={(checked) =>
+                        setGranTourUpgrade((prev) => toggleUpgradeCode(prev, upgrade.code, checked === true))
+                      }
                     />
                     <div className="flex-1">
                       <label htmlFor={`grantour-upgrade-${upgrade.code}`} className="font-semibold cursor-pointer">
@@ -2337,10 +2341,10 @@ export default function QuoteSummary() {
                   </div>
                 ))}
               </div>
-              {granTourUpgrade && (
+              {granTourUpgrade.length > 0 && (
                 <div className="mt-4 p-3 bg-purple-50 dark:bg-purple-950/40 rounded-lg border border-purple-200 dark:border-purple-700/50">
                   <p className="text-sm font-semibold text-purple-700 dark:text-purple-300">
-                    Mejora seleccionada: +US$ {formatUSD(granTourUpgradeCost)}
+                    Mejoras seleccionadas: +US$ {formatUSD(granTourUpgradeCost)}
                   </p>
                 </div>
               )}
@@ -2723,9 +2727,9 @@ export default function QuoteSummary() {
                     Porciones Terrestres con descuento: US$ {formatUSD(discountedLandPortion)}
                   </div>
                 )}
-                {turkeyUpgradeCost > 0 && <div>Mejora Turquía: US$ {formatUSD(turkeyUpgradeCost)}</div>}
-                {italiaUpgradeCost > 0 && <div>Mejora Italia: US$ {formatUSD(italiaUpgradeCost)}</div>}
-                {granTourUpgradeCost > 0 && <div>Mejora Gran Tour: US$ {formatUSD(granTourUpgradeCost)}</div>}
+                {turkeyUpgradeCost > 0 && <div>Mejoras Turquía: US$ {formatUSD(turkeyUpgradeCost)}</div>}
+                {italiaUpgradeCost > 0 && <div>Mejoras Italia: US$ {formatUSD(italiaUpgradeCost)}</div>}
+                {granTourUpgradeCost > 0 && <div>Mejoras Gran Tour: US$ {formatUSD(granTourUpgradeCost)}</div>}
                 {otherUpgradesCost > 0 && <div>Otras mejoras: US$ {formatUSD(otherUpgradesCost)}</div>}
                 <div>Vuelos y Asistencia: US$ {formatUSD(flightsAndExtrasValue)}</div>
                 {hasPlanTaxes && <div>Impuestos: US$ {formatUSD(planTaxesTotalUSD)}</div>}
@@ -2837,19 +2841,19 @@ export default function QuoteSummary() {
                 </div>
                 {turkeyUpgradeCost > 0 && (
                   <div className="flex justify-between text-sm">
-                    <span className="text-muted-foreground">Mejora Turquía:</span>
+                    <span className="text-muted-foreground">Mejoras Turquía:</span>
                     <span className="font-medium">US$ {formatUSD(turkeyUpgradeCost)}</span>
                   </div>
                 )}
                 {italiaUpgradeCost > 0 && (
                   <div className="flex justify-between text-sm">
-                    <span className="text-muted-foreground">Mejora Italia:</span>
+                    <span className="text-muted-foreground">Mejoras Italia:</span>
                     <span className="font-medium">US$ {formatUSD(italiaUpgradeCost)}</span>
                   </div>
                 )}
                 {granTourUpgradeCost > 0 && (
                   <div className="flex justify-between text-sm">
-                    <span className="text-muted-foreground">Mejora Gran Tour:</span>
+                    <span className="text-muted-foreground">Mejoras Gran Tour:</span>
                     <span className="font-medium">US$ {formatUSD(granTourUpgradeCost)}</span>
                   </div>
                 )}

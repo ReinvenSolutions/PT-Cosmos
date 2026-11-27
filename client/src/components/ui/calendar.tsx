@@ -1,5 +1,5 @@
 import * as React from "react"
-import { ChevronLeft, ChevronRight } from "lucide-react"
+import { ChevronLeft, ChevronRight, Plane } from "lucide-react"
 import { DayPicker } from "react-day-picker"
 import { cn } from "@/lib/utils"
 import { buttonVariants } from "@/components/ui/button"
@@ -56,6 +56,8 @@ export interface PriceTier {
 export type CalendarProps = React.ComponentProps<typeof DayPicker> & {
   priceTiers?: PriceTier[];
   availability?: AvailabilityDay[];
+  /** Día anterior a una salida oficial, habilitado por el switch transatlántico. */
+  isFlightEve?: (date: Date) => boolean;
 }
 
 function startOfMonth(date: Date): Date {
@@ -69,6 +71,7 @@ function Calendar({
   numberOfMonths = 2,
   priceTiers,
   availability,
+  isFlightEve,
   components,
   modifiers,
   modifiersClassNames,
@@ -251,14 +254,22 @@ function Calendar({
           ),
           DayContent: ({ date }) => {
              const lines = linesForDate(date);
+             const flightEve = isFlightEve?.(date) ?? false;
              const dayNumber = (
                <span className="text-sm font-semibold leading-none text-foreground group-aria-selected:font-bold group-aria-selected:text-primary-foreground">
                  {date.getDate()}
                </span>
              );
+             const planeMark = flightEve ? (
+               <Plane
+                 className="h-3.5 w-3.5 text-sky-700 dark:text-sky-200 group-aria-selected:text-primary-foreground"
+                 aria-hidden
+               />
+             ) : null;
              const body = (
                 <span className="flex w-full min-w-0 flex-col items-center justify-center gap-0.5 px-0.5">
                    {dayNumber}
+                   {planeMark}
                    {showPlanNames ? (
                      lines.map((line) => {
                        const dot = PLAN_DOTS[Math.max(0, planNames.indexOf(line.name ?? "")) % PLAN_DOTS.length];
@@ -317,12 +328,17 @@ function Calendar({
                 </span>
              );
 
-             if (lines.length === 0) return body;
+             if (lines.length === 0 && !flightEve) return body;
 
              return (
                <Tooltip delayDuration={250}>
                  <TooltipTrigger asChild>{body}</TooltipTrigger>
                  <TooltipContent side="top" className="max-w-xs space-y-2 px-3 py-2 text-left">
+                   {flightEve ? (
+                     <p className="text-xs font-medium text-popover-foreground">
+                       Día de vuelo transatlántico. El programa sale al día siguiente y el precio es el de esa salida.
+                     </p>
+                   ) : null}
                    {lines.map((line) => {
                      const dot = PLAN_DOTS[Math.max(0, planNames.indexOf(line.name ?? "")) % PLAN_DOTS.length];
                      return (
@@ -353,9 +369,11 @@ function Calendar({
         }}
         modifiers={{
             hasPrice: (date) => !!getPrice(date),
+            flightEve: (date) => isFlightEve?.(date) ?? false,
             ...modifiers
         }}
         modifiersClassNames={{
+            flightEve: "ring-1 ring-inset ring-sky-500 [&:not([aria-selected=true])]:bg-sky-50 dark:[&:not([aria-selected=true])]:bg-sky-950/40",
             ...modifiersClassNames
         }}
         {...props}

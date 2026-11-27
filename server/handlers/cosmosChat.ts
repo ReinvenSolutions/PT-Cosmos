@@ -8,6 +8,7 @@ import type { CosmosAssistantConfig } from "@shared/cosmosAssistantConfig";
 import { getOpenAIClient, isOpenAIConfigured } from "../services/openaiClient";
 import { buildCosmosSystemContext, type CosmosChatMessage } from "../services/cosmosKnowledge";
 import { getCosmosAssistantConfig } from "../services/cosmosAssistantConfigService";
+import { cosmosTeamRulesText } from "../services/cosmosAssistantRulesService";
 import { buildCosmosSystemPrompt } from "../services/cosmosBrain";
 import { executeCosmosTool, openaiCosmosToolsForRole, type CosmosToolContext } from "../services/cosmosTools";
 import { resolvePlanSheetTurn } from "../services/cosmosPlanSheet";
@@ -192,7 +193,7 @@ export async function handleCosmosChat(req: Request, res: Response): Promise<voi
     enabledModules: user.enabledModules,
     milesProgramsAllowed: user.milesProgramsAllowed,
   };
-  const [knowledge, cosmosConfig] = await Promise.all([
+  const [knowledge, cosmosConfig, teamRules] = await Promise.all([
     buildCosmosSystemContext({
       userMessage: lastUser.content,
       history,
@@ -202,10 +203,11 @@ export async function handleCosmosChat(req: Request, res: Response): Promise<voi
       brief,
     }),
     getCosmosAssistantConfig(),
+    cosmosTeamRulesText(),
   ]);
 
   const openaiMessages: ChatCompletionMessageParam[] = [
-    { role: "system", content: buildCosmosSystemPrompt({ user, knowledge, config: cosmosConfig, channel: "text" }) },
+    { role: "system", content: buildCosmosSystemPrompt({ user, knowledge, config: cosmosConfig, channel: "text", teamRules }) },
     ...messages.map((m) => ({ role: m.role as "user" | "assistant", content: m.content })),
   ];
 

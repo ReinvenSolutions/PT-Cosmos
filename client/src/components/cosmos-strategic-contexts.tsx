@@ -18,7 +18,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { CountryFlags, countryGroupLabel } from "@/lib/countryFlags";
-import { Loader2, Plus, Trash2 } from "lucide-react";
+import { Loader2, Plus, Trash2, RotateCcw } from "lucide-react";
 import type { Destination } from "@shared/schema";
 import {
   COSMOS_CONTEXT_CONTENT_MAX,
@@ -26,6 +26,7 @@ import {
   type CosmosContextKind,
   type CosmosStrategicContext,
 } from "@shared/cosmosStrategicContexts";
+import type { CosmosRevisionSummary } from "@shared/cosmosKnowledgeArchive";
 
 const NONE_PLAN = "__none__";
 
@@ -59,6 +60,15 @@ export function CosmosStrategicContextsPanel() {
 
   const { data: plans = [], isError: plansError, isLoading: plansLoading } = useQuery<Destination[]>({
     queryKey: ["/api/admin/destinations"],
+  });
+
+  const { data: deleted = [] } = useQuery<CosmosRevisionSummary[]>({
+    queryKey: ["/api/admin/cosmos-context-trash"],
+  });
+
+  const { data: versions = [] } = useQuery<CosmosRevisionSummary[]>({
+    queryKey: ["/api/admin/cosmos-contexts", selectedId ?? "none", "revisions"],
+    enabled: Boolean(selectedId),
   });
 
   const sortedPlans = useMemo(
@@ -145,6 +155,9 @@ export function CosmosStrategicContextsPanel() {
       );
       setDraft(toDraft(saved));
       void queryClient.invalidateQueries({ queryKey: ["/api/admin/cosmos-config"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["/api/admin/cosmos-contexts", saved.id, "revisions"],
+      });
       toast({ title: "Contexto guardado", description: "Cosmos lo usará en las próximas consultas que coincidan." });
     },
     onError: (e: Error) => {
@@ -163,10 +176,38 @@ export function CosmosStrategicContextsPanel() {
       setSelectedId(null);
       setDraft(null);
       void queryClient.invalidateQueries({ queryKey: ["/api/admin/cosmos-config"] });
-      toast({ title: "Contexto eliminado" });
+      void queryClient.invalidateQueries({ queryKey: ["/api/admin/cosmos-context-trash"] });
+      toast({
+        title: "Contexto eliminado",
+        description: "Quedó guardado en Eliminados y se puede restaurar.",
+      });
     },
     onError: (e: Error) => {
       toast({ title: "No se pudo eliminar", description: e.message, variant: "destructive" });
+    },
+  });
+
+  const restoreMutation = useMutation({
+    mutationFn: async (id: string) => {
+      const res = await apiRequest("POST", `/api/admin/cosmos-revisions/${id}/restore`);
+      return res.json() as Promise<{ scope: "context"; context: CosmosStrategicContext }>;
+    },
+    onSuccess: (saved) => {
+      queryClient.setQueryData<CosmosStrategicContext[]>(["/api/admin/cosmos-contexts"], (prev) => {
+        const list = prev ?? [];
+        return list.some((ctx) => ctx.id === saved.context.id) ? list : [saved.context, ...list];
+      });
+      setSelectedId(saved.context.id);
+      setDraft(toDraft(saved.context));
+      void queryClient.invalidateQueries({ queryKey: ["/api/admin/cosmos-contexts"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/admin/cosmos-context-trash"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["/api/admin/cosmos-contexts", saved.context.id, "revisions"],
+      });
+      toast({ title: "Contexto restaurado" });
+    },
+    onError: (e: Error) => {
+      toast({ title: "No se pudo restaurar", description: e.message, variant: "destructive" });
     },
   });
 
@@ -236,6 +277,34 @@ export function CosmosStrategicContextsPanel() {
               </ul>
             )}
           </div>
+          {deleted.length > 0 ? (
+            <div className="max-h-40 overflow-y-auto border-t p-2">
+              <p className="px-2 py-1 text-xs font-medium text-muted-foreground">Eliminados</p>
+              <ul className="space-y-1">
+                {deleted.map((item) => (
+                  <li key={item.id} className="flex items-center justify-between gap-2 rounded-lg px-2 py-1">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-medium">{item.label}</p>
+                      <p className="text-[11px] text-muted-foreground">
+                        {new Date(item.createdAt).toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" })}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="shrink-0"
+                      disabled={restoreMutation.isPending}
+                      onClick={() => restoreMutation.mutate(item.id)}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Restaurar
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </aside>
 
         <section className="flex min-w-0 flex-col">
@@ -254,6 +323,32 @@ export function CosmosStrategicContextsPanel() {
                     maxLength={120}
                     onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                   />
+                  {versions.length > 0 ? (
+                    <div className="flex flex-wrap gap-1">
+                      {versions.map((version) => (
+                        <Button
+                          key={version.id}
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={restoreMutation.isPending}
+                          onClick={() => {
+                            const ok = window.confirm(
+                              "¿Volver a la versión anterior de este contexto? La actual se conserva."
+                            );
+                            if (!ok) return;
+                            restoreMutation.mutate(version.id);
+                          }}
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          {new Date(version.createdAt).toLocaleString("es-CO", {
+                            dateStyle: "short",
+                            timeStyle: "short",
+                          })}
+                        </Button>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
                 <Button
                   type="button"
@@ -262,7 +357,7 @@ export function CosmosStrategicContextsPanel() {
                   className="text-destructive hover:text-destructive"
                   disabled={deleteMutation.isPending}
                   onClick={() => {
-                    if (!window.confirm(`¿Eliminar el contexto «${selected.name}»?`)) return;
+                    if (!window.confirm(`¿Quitar «${selected.name}» de Cosmos? Se guarda una copia y puedes restaurarlo en Eliminados.`)) return;
                     deleteMutation.mutate(selected.id);
                   }}
                 >

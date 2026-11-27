@@ -10,6 +10,7 @@ import { NotFoundError } from "../errors/AppError";
 import { cache } from "../utils/cache";
 import { sanitizeCosmosAssistantNotes } from "../utils/sanitize";
 import { getCosmosAssistantConfig, setCosmosAssistantConfig } from "./cosmosAssistantConfigService";
+import { recordCosmosRevision } from "./cosmosKnowledgeArchive";
 
 const CACHE_KEY = "cosmos-strategic-contexts";
 
@@ -67,6 +68,10 @@ export async function listCosmosStrategicContexts(): Promise<CosmosStrategicCont
   return rows;
 }
 
+export function invalidateCosmosStrategicContextsCache(): void {
+  cache.del(CACHE_KEY);
+}
+
 export async function countCosmosStrategicContexts(): Promise<number> {
   const [row] = await db.select({ value: count() }).from(cosmosStrategicContexts);
   return Number(row?.value ?? 0);
@@ -100,11 +105,51 @@ export async function createCosmosStrategicContext(
   return toDto(created);
 }
 
+function snapshotOf(row: CosmosStrategicContext) {
+  return {
+    id: row.id,
+    name: row.name,
+    kind: row.kind,
+    content: row.content,
+    destinationId: row.destinationId,
+    pinned: row.pinned,
+  };
+}
+
+function sameContext(row: CosmosStrategicContext, data: CosmosStrategicContextWrite): boolean {
+  return (
+    row.name === data.name &&
+    row.kind === data.kind &&
+    row.content === data.content &&
+    row.destinationId === (data.destinationId ?? null) &&
+    row.pinned === (data.pinned ?? false)
+  );
+}
+
+async function rememberContext(row: CosmosStrategicContext, action: "save" | "delete"): Promise<void> {
+  await recordCosmosRevision({
+    scope: "context",
+    action,
+    entityId: row.id,
+    label: row.name,
+    payload: JSON.stringify(snapshotOf(row)),
+  });
+}
+
 export async function updateCosmosStrategicContext(
   id: string,
   input: CosmosStrategicContextWrite
 ): Promise<CosmosStrategicContext> {
   const data = parseWrite(input);
+  const [existing] = await db
+    .select()
+    .from(cosmosStrategicContexts)
+    .where(eq(cosmosStrategicContexts.id, id))
+    .limit(1);
+  if (!existing) throw new NotFoundError("Contexto");
+  const previous = toDto(existing);
+  if (!sameContext(previous, data)) await rememberContext(previous, "save");
+
   const [updated] = await db
     .update(cosmosStrategicContexts)
     .set({
@@ -123,10 +168,13 @@ export async function updateCosmosStrategicContext(
 }
 
 export async function deleteCosmosStrategicContext(id: string): Promise<void> {
-  const [deleted] = await db
-    .delete(cosmosStrategicContexts)
+  const [existing] = await db
+    .select()
+    .from(cosmosStrategicContexts)
     .where(eq(cosmosStrategicContexts.id, id))
-    .returning({ id: cosmosStrategicContexts.id });
-  if (!deleted) throw new NotFoundError("Contexto");
+    .limit(1);
+  if (!existing) throw new NotFoundError("Contexto");
+  await rememberContext(toDto(existing), "delete");
+  await db.delete(cosmosStrategicContexts).where(eq(cosmosStrategicContexts.id, id));
   cache.del(CACHE_KEY);
 }

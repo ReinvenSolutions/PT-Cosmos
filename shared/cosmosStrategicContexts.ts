@@ -50,7 +50,58 @@ export type CosmosContextPlanHint = {
   country: string;
 };
 
-const MAX_MATCHED_CONTEXTS = 4;
+/** Contextos que coinciden con la pregunta o el plan. Entran antes que los fijos. */
+const MAX_RELEVANT_CONTEXTS = 4;
+/** Contextos marcados para todas las consultas que acompañan, sin ocupar los cupos anteriores. */
+const MAX_PINNED_CONTEXTS = 2;
+
+const MATCH_STOPWORDS = new Set([
+  "para",
+  "como",
+  "esta",
+  "este",
+  "esto",
+  "estos",
+  "estas",
+  "con",
+  "por",
+  "que",
+  "una",
+  "uno",
+  "unos",
+  "unas",
+  "del",
+  "las",
+  "los",
+  "son",
+  "ser",
+  "pero",
+  "mas",
+  "cuando",
+  "donde",
+  "sobre",
+  "entre",
+  "desde",
+  "hasta",
+  "tiene",
+  "tienen",
+  "hacer",
+  "tener",
+  "quiere",
+  "quiero",
+  "muy",
+  "todo",
+  "toda",
+  "todos",
+  "todas",
+  "solo",
+  "cada",
+  "tambien",
+  "porque",
+  "hacia",
+  "sin",
+  "sus",
+]);
 
 function normalize(s: string): string {
   return s
@@ -59,9 +110,45 @@ function normalize(s: string): string {
     .replace(/[\u0300-\u036f]/g, "");
 }
 
+function meaningfulWords(value: string): string[] {
+  return normalize(value)
+    .split(/\s+/)
+    .filter((word) => word.length > 3 && !MATCH_STOPWORDS.has(word));
+}
+
+function relevanceScore(
+  ctx: CosmosContextMatchInput,
+  hay: string,
+  planIds: Set<string>,
+  planById: Map<string, CosmosContextPlanHint>
+): number {
+  let score = 0;
+  const linked = ctx.destinationId ? planById.get(ctx.destinationId) : undefined;
+  if (ctx.destinationId && planIds.has(ctx.destinationId)) score += 30;
+
+  const name = normalize(ctx.name).trim();
+  if (name.length > 2 && hay.includes(name)) score += 16;
+  for (const word of meaningfulWords(name)) {
+    if (hay.includes(word)) score += 4;
+  }
+
+  if (linked) {
+    const planName = normalize(linked.name);
+    if (planName.length > 3 && hay.includes(planName)) score += 18;
+    for (const word of meaningfulWords(planName)) {
+      if (hay.includes(word)) score += 4;
+    }
+    for (const country of normalize(linked.country).split(/[,/]/).map((part) => part.trim())) {
+      if (country.length > 2 && hay.includes(country)) score += 14;
+    }
+  }
+  return score;
+}
+
 /**
  * Elige los contextos que Cosmos debe ver en esta consulta.
- * Prioriza el plan vinculado y el nombre; los marcados como prioritarios entran siempre.
+ * Primero entran los que coinciden con la pregunta o el plan.
+ * Los marcados para todas las consultas acompañan en cupos aparte y no los desplazan.
  */
 export function pickRelevantStrategicContexts<T extends CosmosContextMatchInput>(
   contexts: T[],
@@ -73,33 +160,25 @@ export function pickRelevantStrategicContexts<T extends CosmosContextMatchInput>
   const planIds = new Set(relevantPlanIds.filter(Boolean));
   const planById = new Map(plans.map((plan) => [plan.id, plan]));
 
-  const scored = contexts.map((ctx) => {
-    let score = ctx.pinned ? 100 : 0;
-    const linked = ctx.destinationId ? planById.get(ctx.destinationId) : undefined;
-    if (ctx.destinationId && planIds.has(ctx.destinationId)) score += 30;
+  const scored = contexts.map((ctx) => ({
+    ctx,
+    score: relevanceScore(ctx, hay, planIds, planById),
+  }));
 
-    const name = normalize(ctx.name).trim();
-    if (name.length > 2 && hay.includes(name)) score += 16;
-    for (const word of name.split(/\s+/).filter((w) => w.length > 3)) {
-      if (hay.includes(word)) score += 4;
-    }
-
-    if (linked) {
-      const planName = normalize(linked.name);
-      if (planName.length > 3 && hay.includes(planName)) score += 18;
-      for (const word of planName.split(/\s+/).filter((w) => w.length > 3)) {
-        if (hay.includes(word)) score += 4;
-      }
-      for (const country of normalize(linked.country).split(/[,/]/).map((part) => part.trim())) {
-        if (country.length > 2 && hay.includes(country)) score += 14;
-      }
-    }
-    return { ctx, score };
-  });
-
-  return scored
+  const relevant = scored
     .filter((row) => row.score > 0)
     .sort((a, b) => b.score - a.score)
-    .slice(0, MAX_MATCHED_CONTEXTS)
-    .map((row) => row.ctx);
+    .slice(0, MAX_RELEVANT_CONTEXTS);
+
+  const chosen = new Set(relevant.map((row) => row.ctx.id));
+  const pinnedLimit = relevant.length > 0 ? MAX_PINNED_CONTEXTS : MAX_RELEVANT_CONTEXTS;
+  const pinned = scored
+    .filter((row) => row.ctx.pinned && !chosen.has(row.ctx.id))
+    .sort(
+      (a, b) =>
+        b.score - a.score || a.ctx.name.localeCompare(b.ctx.name, "es")
+    )
+    .slice(0, pinnedLimit);
+
+  return [...relevant, ...pinned].map((row) => row.ctx);
 }

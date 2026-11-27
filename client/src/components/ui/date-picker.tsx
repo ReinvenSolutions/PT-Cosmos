@@ -22,6 +22,7 @@ interface DatePickerProps {
   priceTiers?: PriceTier[];
   availability?: AvailabilityDay[];
   presentation?: "popover" | "inline";
+  isFlightEve?: (date: Date) => boolean;
 }
 
 export function DatePicker({
@@ -33,6 +34,7 @@ export function DatePicker({
   priceTiers,
   availability,
   presentation = "popover",
+  isFlightEve,
 }: DatePickerProps) {
   const today = new Date();
 
@@ -54,6 +56,7 @@ export function DatePicker({
         defaultMonth={date || today}
         priceTiers={priceTiers}
         availability={availability}
+        isFlightEve={isFlightEve}
       />
     </>
   );

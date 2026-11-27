@@ -29,6 +29,7 @@ import {
   COSMOS_VOICE_INTERRUPTION_MIN_MS,
 } from "@shared/cosmosAssistantConfig";
 import { getCosmosAssistantConfig } from "../services/cosmosAssistantConfigService";
+import { cosmosTeamRulesText } from "../services/cosmosAssistantRulesService";
 import { buildCosmosSystemPrompt } from "../services/cosmosBrain";
 import { buildCosmosSystemContext } from "../services/cosmosKnowledge";
 import {
@@ -486,7 +487,7 @@ export default defineAgent({
         milesProgramsAllowed: user?.milesProgramsAllowed,
       };
       step("cargando contexto");
-      const [knowledge, cosmosConfig, sessionRow] = await Promise.all([
+      const [knowledge, cosmosConfig, sessionRow, teamRules] = await Promise.all([
         buildCosmosSystemContext({
           userMessage: metadata.currentPlanId || metadata.screen?.planId ? "plan en pantalla" : "hola",
           history: [],
@@ -496,6 +497,7 @@ export default defineAgent({
         }),
         getCosmosAssistantConfig(),
         getCosmosSessionById(metadata.sessionId),
+        cosmosTeamRulesText(),
       ]);
       const sessionBrief = parseCosmosCaseBrief(
         (sessionRow?.metadata as Record<string, unknown> | null)?.brief
@@ -509,6 +511,7 @@ export default defineAgent({
         knowledge: knowledgeWithBrief,
         config: cosmosConfig,
         channel: metadata.channel,
+        teamRules,
       });
 
       const session = new voice.AgentSession({
@@ -595,6 +598,7 @@ export default defineAgent({
               knowledge,
               config: cosmosConfig,
               channel: metadata.channel,
+              teamRules,
             })
           );
         })();

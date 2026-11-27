@@ -36,12 +36,27 @@ import {
   clampInternalFlightAfterDay,
   planNeedsInternalFlightAfterDay,
 } from "@shared/internalFlightPlacement";
+import { resolveTransatlanticExtraDay } from "@shared/transatlanticDay";
 import {
   createCosmosStrategicContext,
   deleteCosmosStrategicContext,
   listCosmosStrategicContexts,
   updateCosmosStrategicContext,
 } from "./services/cosmosStrategicContextService";
+import {
+  createCosmosAssistantRule,
+  deleteCosmosAssistantRule,
+  listCosmosAssistantRules,
+  listDeletedCosmosAssistantRules,
+  updateCosmosAssistantRule,
+  cosmosAssistantRuleWriteSchema,
+} from "./services/cosmosAssistantRulesService";
+import {
+  listCosmosConfigHistory,
+  listCosmosContextHistory,
+  listCosmosContextTrash,
+  restoreCosmosRevision,
+} from "./services/cosmosRevisionService";
 import { userRateLimiter } from "./middleware/userRateLimiter";
 import { asyncHandler } from "./utils/asyncHandler";
 import { logger } from "./logger";
@@ -144,7 +159,10 @@ const publicQuotePdfSchema = z.object({
   turkeyUpgrade: z.string().nullable().optional(),
   italiaUpgrade: z.string().nullable().optional(),
   granTourUpgrade: z.string().nullable().optional(),
-  selectedUpgrades: z.record(z.string(), z.string()).nullable().optional(),
+  selectedUpgrades: z
+    .record(z.string(), z.union([z.string(), z.array(z.string()).max(12)]))
+    .nullable()
+    .optional(),
   trm: z.union([z.number(), z.string()]).nullable().optional(),
   grandTotalCOP: z.union([z.number(), z.string()]).nullable().optional(),
   finalPrice: z.union([z.number(), z.string()]).nullable().optional(),
@@ -153,6 +171,7 @@ const publicQuotePdfSchema = z.object({
   customFilename: z.string().nullable().optional(),
   minPayment: z.union([z.number(), z.string()]).nullable().optional(),
   minPaymentCOP: z.union([z.number(), z.string()]).nullable().optional(),
+  transatlanticExtraDay: z.boolean().nullable().optional(),
 });
 
 const createQuoteSchema = z.object({
@@ -182,7 +201,10 @@ const createQuoteSchema = z.object({
   turkeyUpgrade: z.string().nullable().optional(),
   italiaUpgrade: z.string().nullable().optional(),
   granTourUpgrade: z.string().nullable().optional(),
-  selectedUpgrades: z.record(z.string(), z.string()).nullable().optional(),
+  selectedUpgrades: z
+    .record(z.string(), z.union([z.string(), z.array(z.string()).max(12)]))
+    .nullable()
+    .optional(),
   trm: z.union([z.number(), z.string()]).nullable().optional(),
   customFilename: z.string().nullable().optional(),
   minPayment: z.union([z.number(), z.string()]).nullable().optional(),
@@ -197,6 +219,7 @@ const createQuoteSchema = z.object({
     })
     .nullable()
     .optional(),
+  transatlanticExtraDay: z.boolean().nullable().optional(),
 });
 
 function assertInternalFlightAfterDay(validated: {
@@ -879,7 +902,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       domesticFlightImagesByDestination,
       connectionFlightImages, connectionFlightSegments, connectionCabinBaggage, connectionHoldBaggage,
       turkeyUpgrade, italiaUpgrade, granTourUpgrade, selectedUpgrades: reqSelectedUpgrades, trm, grandTotalCOP, finalPrice, finalPriceCOP, finalPriceCurrency,
-      customFilename, minPayment, minPaymentCOP
+      customFilename, minPayment, minPaymentCOP, transatlanticExtraDay
     } = validatedData;
 
     const destinationDetails = await Promise.all(
@@ -981,7 +1004,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       italiaUpgrade: italiaUpgrade || null,
       granTourUpgrade: granTourUpgrade || null,
       selectedUpgrades: (() => {
-        const map: Record<string, string> = { ...(reqSelectedUpgrades || {}) };
+        const map: Record<string, string | string[]> = { ...(reqSelectedUpgrades || {}) };
         for (const d of destinationDetails) {
           if (!map[d.id] && d.name) {
             const n = d.name.toLowerCase();
@@ -999,6 +1022,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       finalPriceCurrency: (finalPriceCurrency as "USD" | "COP" | undefined) || "USD",
       minPayment: (minPayment !== undefined && minPayment !== null) ? Number(minPayment) : null,
       minPaymentCOP: (minPaymentCOP !== undefined && minPaymentCOP !== null) ? Number(minPaymentCOP) : null,
+      transatlanticExtraDay,
     });
 
     res.setHeader('Content-Type', 'application/pdf');
@@ -1656,7 +1680,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       displayOrder: validated.displayOrder ?? 999,
       isActive: validated.isActive ?? true,
       requiresTuesday: validated.requiresTuesday ?? false,
-      requiresExtraDay: validated.requiresExtraDay ?? false,
+      ...(validated.requiresExtraDay !== undefined ? { requiresExtraDay: validated.requiresExtraDay } : {}),
       allowedDays: validated.allowedDays ?? null,
       priceTiers: resolvePriceTiersForSave(validated.priceTiers, isBloqueo),
       upgrades: validated.upgrades ?? null,
@@ -1892,7 +1916,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       displayOrder: validated.displayOrder ?? 999,
       isActive: validated.isActive ?? true,
       requiresTuesday: validated.requiresTuesday ?? false,
-      requiresExtraDay: validated.requiresExtraDay ?? false,
+      ...(validated.requiresExtraDay !== undefined ? { requiresExtraDay: validated.requiresExtraDay } : {}),
       allowedDays: validated.allowedDays ?? null,
       priceTiers: resolvePriceTiersForSave(validated.priceTiers, isBloqueo),
       upgrades: validated.upgrades ?? null,
@@ -2164,6 +2188,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     res.status(201).json(created);
   }));
 
+  app.get("/api/admin/cosmos-contexts/:id/revisions", requireRole("super_admin"), asyncHandler(async (req, res) => {
+    res.json(await listCosmosContextHistory(req.params.id));
+  }));
+
   app.put("/api/admin/cosmos-contexts/:id", requireRole("super_admin"), asyncHandler(async (req, res) => {
     const body = cosmosStrategicContextWriteSchema.parse(req.body);
     const updated = await updateCosmosStrategicContext(req.params.id, body);
@@ -2172,6 +2200,41 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.delete("/api/admin/cosmos-contexts/:id", requireRole("super_admin"), asyncHandler(async (req, res) => {
     await deleteCosmosStrategicContext(req.params.id);
+    res.json({ ok: true });
+  }));
+
+  app.get("/api/admin/cosmos-config-revisions", requireRole("super_admin"), asyncHandler(async (_req, res) => {
+    res.json(await listCosmosConfigHistory());
+  }));
+
+  app.get("/api/admin/cosmos-context-trash", requireRole("super_admin"), asyncHandler(async (_req, res) => {
+    res.json(await listCosmosContextTrash());
+  }));
+
+  app.post("/api/admin/cosmos-revisions/:id/restore", requireRole("super_admin"), asyncHandler(async (req, res) => {
+    res.json(await restoreCosmosRevision(req.params.id));
+  }));
+
+  app.get("/api/admin/cosmos-rules", requireRole("super_admin"), asyncHandler(async (_req, res) => {
+    res.json(await listCosmosAssistantRules());
+  }));
+
+  app.get("/api/admin/cosmos-rules-trash", requireRole("super_admin"), asyncHandler(async (_req, res) => {
+    res.json(await listDeletedCosmosAssistantRules());
+  }));
+
+  app.post("/api/admin/cosmos-rules", requireRole("super_admin"), asyncHandler(async (req, res) => {
+    const created = await createCosmosAssistantRule(cosmosAssistantRuleWriteSchema.parse(req.body));
+    res.status(201).json(created);
+  }));
+
+  app.put("/api/admin/cosmos-rules/:id", requireRole("super_admin"), asyncHandler(async (req, res) => {
+    const updated = await updateCosmosAssistantRule(req.params.id, cosmosAssistantRuleWriteSchema.parse(req.body));
+    res.json(updated);
+  }));
+
+  app.delete("/api/admin/cosmos-rules/:id", requireRole("super_admin"), asyncHandler(async (req, res) => {
+    await deleteCosmosAssistantRule(req.params.id);
     res.json({ ok: true });
   }));
 
@@ -2318,8 +2381,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
     const startDate = destinationsWithDetails[0]?.startDate || new Date().toISOString();
 
+    const legacyExtraDay = destinationsWithDetails.some(
+      (d) => (d.destination as { requiresExtraDay?: boolean })?.requiresExtraDay === true,
+    );
+    const addTransatlanticDay = resolveTransatlanticExtraDay(quote.transatlanticExtraDay, legacyExtraDay);
     let totalDuration = destinationsWithDetails.reduce((sum, d) => sum + (d.duration || 0), 0);
-    if (destinationsWithDetails.some((d) => (d.destination as { requiresExtraDay?: boolean })?.requiresExtraDay === true)) totalDuration += 1;
+    if (addTransatlanticDay) totalDuration += 1;
     const start = new Date(startDate);
     const end = new Date(start);
     end.setDate(end.getDate() + totalDuration - 1);
@@ -2360,7 +2427,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       italiaUpgrade: quote.italiaUpgrade || null,
       granTourUpgrade: quote.granTourUpgrade || null,
       selectedUpgrades: (() => {
-        const map: Record<string, string> = { ...(quote.selectedUpgrades as Record<string, string> || {}) };
+        const map: Record<string, string | string[]> = {
+          ...((quote.selectedUpgrades as Record<string, string | string[]> | null) || {}),
+        };
         for (const d of destinationsWithDetails) {
           if (!map[d.id] && d.name) {
             const n = d.name.toLowerCase();
@@ -2378,6 +2447,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       finalPrice: quote.finalPrice ? Number(quote.finalPrice) : undefined,
       finalPriceCOP: quote.finalPriceCOP ? Number(quote.finalPriceCOP) : undefined,
       finalPriceCurrency: (quote.finalPriceCurrency as "USD" | "COP") || "USD",
+      transatlanticExtraDay: quote.transatlanticExtraDay,
     });
 
     res.setHeader('Content-Type', 'application/pdf');

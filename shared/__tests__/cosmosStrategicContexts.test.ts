@@ -26,9 +26,9 @@ const contexts = [
 ];
 
 describe("pickRelevantStrategicContexts", () => {
-  it("incluye el contexto del plan vinculado y los prioritarios", () => {
+  it("incluye el contexto del plan vinculado y luego los de todas las consultas", () => {
     const picked = pickRelevantStrategicContexts(contexts, "¿cuál es el precio?", ["plan-tr"]);
-    expect(picked.map((ctx) => ctx.id)).toEqual(["3", "1"]);
+    expect(picked.map((ctx) => ctx.id)).toEqual(["1", "3"]);
   });
 
   it("incluye una actividad cuando el nombre aparece en la pregunta", () => {
@@ -54,5 +54,50 @@ describe("pickRelevantStrategicContexts", () => {
       []
     );
     expect(picked).toEqual([]);
+  });
+
+  it("no deja que los contextos de todas las consultas desplacen al destino de la pregunta", () => {
+    const turkeyPins = [
+      "Noche turca",
+      "Paseo en globo",
+      "Cappa Park",
+      "Erciyes",
+      "Como hacer una cotizacion",
+    ].map((name, index) => ({
+      id: `pin-${index}`,
+      name,
+      kind: "activity" as const,
+      destinationId: null,
+      pinned: true,
+    }));
+    const egypt = {
+      id: "egipto",
+      name: "Pirámides de Giza y crucero por el Nilo",
+      kind: "destination" as const,
+      destinationId: "plan-eg",
+      pinned: false,
+    };
+    const picked = pickRelevantStrategicContexts(
+      [...turkeyPins, egypt],
+      "háblame de las pirámides de Egipto y el crucero por el Nilo",
+      [],
+      [{ id: "plan-eg", name: "Egipto Milenario", country: "Egipto" }]
+    );
+    expect(picked[0]?.id).toBe("egipto");
+    expect(picked.map((ctx) => ctx.id)).toContain("egipto");
+    expect(picked.filter((ctx) => ctx.id.startsWith("pin-"))).toHaveLength(2);
+  });
+
+  it("en una consulta general mantiene varios contextos de todas las consultas", () => {
+    const pins = ["Uno", "Dos", "Tres", "Cuatro", "Cinco"].map((name, index) => ({
+      id: `pin-${index}`,
+      name,
+      kind: "destination" as const,
+      destinationId: null,
+      pinned: true,
+    }));
+    const picked = pickRelevantStrategicContexts(pins, "hola, ¿cómo estás?", []);
+    expect(picked).toHaveLength(4);
+    expect(picked.every((ctx) => ctx.pinned)).toBe(true);
   });
 });

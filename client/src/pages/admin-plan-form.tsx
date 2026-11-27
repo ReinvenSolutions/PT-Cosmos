@@ -15,6 +15,7 @@ import { CosmoProcessingDialog } from "@/components/cosmo-processing-dialog";
 import { RichTextEditor } from "@/components/rich-text-editor";
 import { apiRequest, queryClient, invalidatePublicDestinationQueries, invalidateAdminDestinationQueries } from "@/lib/queryClient";
 import { normalizePriceTiers, normalizeTierPrice } from "@shared/priceTiers";
+import { ensureUniqueUpgradeCodes } from "@shared/cosmosQuoteUpgrades";
 import type { AvailabilityDay } from "@shared/availability";
 import { AvailabilityEditor } from "@/components/availability-calendar";
 import { cn } from "@/lib/utils";
@@ -230,7 +231,6 @@ function AdminPlanForm() {
   const [cosmosAssistantNotes, setCosmosAssistantNotes] = useState("");
   const [hasInternalOrConnectionFlight, setHasInternalOrConnectionFlight] = useState(false);
   const [internalFlightAfterDay, setInternalFlightAfterDay] = useState<number | "">("");
-  const [requiresExtraDay, setRequiresExtraDay] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadingHotelGallery, setUploadingHotelGallery] = useState(false);
   const [uploadingAdicionalesGallery, setUploadingAdicionalesGallery] = useState(false);
@@ -295,7 +295,6 @@ function AdminPlanForm() {
     cosmosAssistantNotes?: string | null;
     hasInternalOrConnectionFlight?: boolean;
     internalFlightAfterDay?: number | null;
-    requiresExtraDay?: boolean;
     hotelGalleryImageUrls?: string[] | null;
     adicionalesGalleryImageUrls?: string[] | null;
     descriptiveAudioUrl?: string | null;
@@ -366,7 +365,6 @@ function AdminPlanForm() {
           ? existing.internalFlightAfterDay
           : "",
       );
-      setRequiresExtraDay(existing.requiresExtraDay ?? false);
       const hg = existing.hotelGalleryImageUrls;
       setHotelGalleryImages(
         Array.isArray(hg) && hg.length
@@ -473,11 +471,10 @@ function AdminPlanForm() {
       displayOrder,
       isActive,
       requiresTuesday: allowedDays.length === 1 && allowedDays[0] === "tuesday",
-      requiresExtraDay,
       allowedDays: allowedDays.length ? allowedDays : null,
       priceTiers: isBloqueo ? null : priceTiers.length ? normalizePriceTiers(priceTiers) : null,
       availability: isBloqueo ? undefined : availabilityDays,
-      upgrades: upgrades.length ? upgrades : null,
+      upgrades: upgrades.length ? ensureUniqueUpgradeCodes(upgrades) : null,
       itinerary: itinerary.map(itineraryDayToPayload),
       hotels,
       inclusions,
@@ -656,7 +653,7 @@ function AdminPlanForm() {
   const addUpgrade = () => {
     setUpgrades((prev) => {
       setOpenUpgradeIndex(prev.length);
-      return [...prev, { code: "", name: "", price: 0 }];
+      return ensureUniqueUpgradeCodes([...prev, { code: "", name: "", price: 0 }]);
     });
   };
   const updateUpgrade = (i: number, f: Partial<Upgrade>) => setUpgrades((prev) => prev.map((u, j) => (j === i ? { ...u, ...f } : u)));
@@ -1525,7 +1522,7 @@ function AdminPlanForm() {
                 </div>
               </div>
 
-              {/* Activo, Bloqueo y Día adicional transatlántico */}
+              {/* Activo y bloqueo */}
               <div className="flex flex-wrap items-center gap-6">
                 <label className="flex items-center gap-2 cursor-pointer">
                   <Switch checked={isActive} onCheckedChange={(c) => setIsActive(!!c)} />
@@ -1544,10 +1541,6 @@ function AdminPlanForm() {
                     }}
                   />
                   Plan bloqueo (salida fija, cupos, precio fijo, vuelos cargados)
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer" title="Viajes transatlánticos (Turquía, Dubái, Europa) suman +1 día al total por vuelo desde Colombia. En LATAM no aplica.">
-                  <Switch checked={requiresExtraDay} onCheckedChange={(c) => setRequiresExtraDay(!!c)} />
-                  <span>Día adicional (transatlántico)</span>
                 </label>
               </div>
 

@@ -75,7 +75,9 @@ export const cosmosQuotePatchSchema = z.object({
   minPayment: cosmosMoneyAmountSchema.optional(),
   minPaymentPercent: z.number().int().min(1).max(100).optional(),
   customFilename: z.string().min(1).max(120).optional(),
-  selectedUpgrades: z.record(z.string().uuid(), z.string().max(80)).optional(),
+  selectedUpgrades: z
+    .record(z.string().uuid(), z.union([z.string().max(400), z.array(z.string().max(80)).max(12)]))
+    .optional(),
 });
 
 export type CosmosQuotePatch = z.infer<typeof cosmosQuotePatchSchema>;
@@ -141,7 +143,10 @@ export const cosmosScreenContextSchema = z.object({
       finalPriceCurrency: cosmosMoneyCurrencySchema.optional(),
       minPayment: z.string().max(32).optional(),
       customFilename: z.string().max(120).optional(),
-      selectedUpgrades: z.record(z.string().uuid(), z.string().max(80)).optional(),
+      selectedUpgrades: z
+    .record(z.string().uuid(), z.union([z.string().max(400), z.array(z.string().max(80)).max(12)]))
+    .optional(),
+      transatlanticEnabled: z.boolean().optional(),
     })
     .optional(),
 });

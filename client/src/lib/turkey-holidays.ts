@@ -49,7 +49,6 @@ export const turkeyHolidays2026: TurkeyHoliday[] = [
   }
 ];
 
-// Check if a date is a Turkey holiday
 export function isTurkeyHoliday(date: Date): boolean {
   return turkeyHolidays2026.some(holiday => {
     return (
@@ -60,7 +59,6 @@ export function isTurkeyHoliday(date: Date): boolean {
   });
 }
 
-// Get holiday description for a specific date
 export function getTurkeyHolidayDescription(date: Date): string | null {
   const holiday = turkeyHolidays2026.find(h => {
     return (
@@ -69,6 +67,6 @@ export function getTurkeyHolidayDescription(date: Date): string | null {
       h.date.getDate() === date.getDate()
     );
   });
-  
+
   return holiday ? holiday.description : null;
 }

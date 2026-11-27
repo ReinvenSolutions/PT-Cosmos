@@ -275,7 +275,7 @@ export const quotes = pgTable("quotes", {
   turkeyUpgrade: text("turkey_upgrade"),
   italiaUpgrade: text("italia_upgrade"),
   granTourUpgrade: text("gran_tour_upgrade"),
-  selectedUpgrades: json("selected_upgrades").$type<Record<string, string>>(),
+  selectedUpgrades: json("selected_upgrades").$type<Record<string, string | string[]>>(),
   trm: decimal("trm", { precision: 10, scale: 2 }),
   customFilename: text("custom_filename"),
   minPayment: decimal("min_payment", { precision: 10, scale: 2 }),
@@ -284,6 +284,11 @@ export const quotes = pgTable("quotes", {
   finalPriceCOP: decimal("final_price_cop", { precision: 15, scale: 2 }),
   finalPriceCurrency: text("final_price_currency").default("USD"),
   taxesAndFees: json("taxes_and_fees").$type<QuoteFeesConfig | null>(),
+  /**
+   * null = cotización anterior a este campo: el PDF usa requires_extra_day del plan.
+   * true = el asesor eligió el día del avión (un día antes de la salida oficial).
+   */
+  transatlanticExtraDay: boolean("transatlantic_extra_day"),
   status: text("status").notNull().default("draft"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
@@ -490,6 +495,42 @@ export const cosmosStrategicContexts = pgTable(
 );
 
 export type CosmosStrategicContextRow = typeof cosmosStrategicContexts.$inferSelect;
+
+/** Reglas editables del asistente. Cada fila se puede activar o quitar sin tocar las demás. */
+export const cosmosAssistantRules = pgTable(
+  "cosmos_assistant_rules",
+  {
+    id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    position: integer("position").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index("cosmos_assistant_rules_position_idx").on(t.position)],
+);
+
+export type CosmosAssistantRuleRow = typeof cosmosAssistantRules.$inferSelect;
+
+/** Copias anteriores de reglas y contextos de Cosmos. No se publican. */
+export const cosmosKnowledgeRevisions = pgTable(
+  "cosmos_knowledge_revisions",
+  {
+    id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+    scope: text("scope").notNull(),
+    action: text("action").notNull(),
+    entityId: text("entity_id").notNull(),
+    label: text("label").notNull(),
+    payload: text("payload").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index("cosmos_knowledge_revisions_entity_idx").on(t.scope, t.entityId, t.createdAt),
+  ],
+);
+
+export type CosmosKnowledgeRevisionRow = typeof cosmosKnowledgeRevisions.$inferSelect;
 
 export function formatUSD(value: number | string): string {
   const num = typeof value === 'string' ? parseFloat(value) : value;

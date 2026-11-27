@@ -688,7 +688,10 @@ function describeQuotePatch(patch: CosmosQuotePatch): string {
     patch.customFilename ? `archivo "${patch.customFilename}"` : null,
     patch.selectedUpgrades
       ? Object.entries(patch.selectedUpgrades)
-          .map(([planId, code]) => (code ? `mejora ${code} en ${planId}` : `sin mejora en ${planId}`))
+          .map(([planId, code]) => {
+            const codes = Array.isArray(code) ? code.filter(Boolean) : code ? [code] : [];
+            return codes.length ? `mejoras ${codes.join(" + ")} en ${planId}` : `sin mejora en ${planId}`;
+          })
           .join("; ")
       : null,
   ].filter(Boolean);

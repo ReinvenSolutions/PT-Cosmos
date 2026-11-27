@@ -1104,7 +1104,7 @@ export class DatabaseStorage implements IStorage {
       turkeyUpgrade: quoteResult[0].turkeyUpgrade,
       italiaUpgrade: quoteResult[0].italiaUpgrade,
       granTourUpgrade: quoteResult[0].granTourUpgrade,
-      selectedUpgrades: quoteResult[0].selectedUpgrades as Record<string, string> | null,
+      selectedUpgrades: quoteResult[0].selectedUpgrades as Record<string, string | string[]> | null,
       trm: quoteResult[0].trm,
       customFilename: quoteResult[0].customFilename,
       minPayment: quoteResult[0].minPayment,

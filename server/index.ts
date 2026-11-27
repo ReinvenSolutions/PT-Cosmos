@@ -26,6 +26,8 @@ import { ensureDestinationPlanTaxesColumn } from "./ensure-destination-plan-taxe
 import { ensureCosmosAssistantNotesColumn } from "./ensure-cosmos-assistant-notes-column";
 import { ensureCosmosSessionsTables } from "./ensure-cosmos-sessions-tables";
 import { ensureCosmosStrategicContextsTable } from "./ensure-cosmos-strategic-contexts";
+import { ensureCosmosKnowledgeRevisionsTable } from "./ensure-cosmos-knowledge-revisions";
+import { ensureCosmosAssistantRulesTable } from "./ensure-cosmos-assistant-rules";
 import { ensureUserRoleRename } from "./ensure-user-role-rename";
 import { ensureUserMilesColumns } from "./ensure-user-miles-columns";
 import { ensureUserEnabledModulesColumn } from "./ensure-user-enabled-modules";
@@ -33,6 +35,8 @@ import { ensureClientsUserIdColumn } from "./ensure-clients-user-id";
 import { ensureToolItinerariesTable } from "./ensure-tool-itineraries-table";
 import { ensureDestinationAvailabilityTable } from "./ensure-destination-availability";
 import { ensureInternalFlightPlacementColumns } from "./ensure-internal-flight-placement";
+import { ensureQuoteTransatlanticDayColumn } from "./ensure-quote-transatlantic-day";
+import { ensureDropDestinationCommercialContent } from "./ensure-drop-destination-commercial-content";
 import { seedDatabaseIfEmpty } from "./seed";
 import { startPriceTierExpirationScheduler } from "./services/expirePriceTiers";
 import { startCosmosAgentIfNeeded } from "./startCosmosAgent";
@@ -171,6 +175,8 @@ app.use((req, res, next) => {
     await ensureCosmosAssistantNotesColumn(pool);
     await ensureCosmosSessionsTables(pool);
     await ensureCosmosStrategicContextsTable(pool);
+    await ensureCosmosKnowledgeRevisionsTable(pool);
+    await ensureCosmosAssistantRulesTable(pool);
     await ensureUserRoleRename(pool);
     await ensureUserMilesColumns(pool);
     await ensureUserEnabledModulesColumn(pool);
@@ -178,6 +184,8 @@ app.use((req, res, next) => {
     await ensureToolItinerariesTable(pool);
     await ensureDestinationAvailabilityTable(pool);
     await ensureInternalFlightPlacementColumns(pool);
+    await ensureQuoteTransatlanticDayColumn(pool);
+    await ensureDropDestinationCommercialContent(pool);
 
     const server = await registerRoutes(app);
     startPriceTierExpirationScheduler();
