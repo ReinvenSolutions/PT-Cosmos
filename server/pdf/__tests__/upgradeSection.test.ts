@@ -12,12 +12,30 @@ import {
   includedUpgradeText,
   pdfSafeText,
   renderPlanUpgradesBox,
+  upgradeHeading,
+  upgradePriceLabel,
   type PlanUpgradeOption,
 } from "../upgradeSection";
 
 const WIDTH = 445;
 
+const BOSFORO: PlanUpgradeOption = {
+  code: "paseo-bosforo-con-almuerzo",
+  name: "Paseo por el Bósforo con almuerzo",
+  price: 155,
+  description: [
+    "Visita a los barrios de Fener y Balat.",
+    "Ingreso a la Mezquita Süleymaniye (construida por Mimar Sinan entre 1551 y 1557).",
+    "",
+    "Crucero por el Bósforo en transbordador regular, con vistas panorámicas a palacios otomanos, la plaza y cafés de Ortaköy, la mezquita de Mecidiye y los puentes colgantes intercontinentales.",
+    "",
+    "Visita al Bazar Egipcio (el segundo bazar más grande y antiguo de Estambul) para comprar especias, frutos secos, dulces, té y caviar.",
+    "Almuerzo incluido durante el recorrido.",
+  ].join("\n"),
+};
+
 const LONG_UPGRADES: PlanUpgradeOption[] = [
+  BOSFORO,
   {
     code: "globo",
     name: "Globo aerostático",
@@ -38,10 +56,11 @@ const LONG_UPGRADES: PlanUpgradeOption[] = [
       "Temporada de operación: exclusivamente del 15 de abril al 15 de noviembre. Las 3 actividades del circuito incluyen el vuelo en globo al amanecer en Capadocia, la visita a Pamukkale y el recorrido por Éfeso. El almuerzo está incluido durante el recorrido y el orden puede ajustarse según el clima.",
   },
   {
-    name: "Capadocia en invierno",
+    code: "actividad-erciyes-ski",
+    name: "Actividad Erciyes Ski",
     price: 200,
     description:
-      "Temporada de operación: exclusivamente en invierno, generalmente de diciembre a marzo.\nRecorrido por valles y formaciones que solo se visitan con nieve, con transporte y asistencia. Algunos tramos en trineo, caballo o snowboard se pagan aparte y operan bajo estándares de seguridad del proveedor local.",
+      "Temporada de operación: exclusivamente en invierno, generalmente de diciembre a marzo.\n\nEl valor de la actividad cubre transporte y asistencia. Algunos tramos en trineo, caballo o snowboard se pagan aparte y operan bajo estándares de seguridad del proveedor local.",
   },
 ];
 
@@ -74,6 +93,30 @@ describe("texto de mejoras incluidas", () => {
     expect(text).toContain("Topkapi");
     expect(text).toContain("Basílica de Santa Sofía");
     expect(pdfSafeText("Topkapı")).toBe("Topkapi");
+    expect(text).not.toContain("estambul-clasico");
+  });
+
+  it("muestra el nombre y deja el código interno fuera del PDF", () => {
+    const option = {
+      code: "paseo-bosforo-con-almuerzo",
+      name: "Paseo por el Bósforo con almuerzo",
+      price: 155,
+      description: "Visita a los barrios de Fener y Balat.\nIngreso a la Mezquita Süleymaniye.",
+    };
+    expect(upgradePriceLabel(option)).toBe("+ 155 USD");
+    expect(upgradeHeading(option)).toBe("+ 155 USD  Paseo por el Bósforo con almuerzo");
+    expect(upgradeHeading(option)).not.toContain("paseo-bosforo");
+  });
+
+  it("convierte un nombre guardado como código en un título legible", () => {
+    expect(
+      upgradeHeading({
+        code: "actividad-cappa-park",
+        name: "actividad-cappa-park",
+        price: 200,
+        description: "Temporada de operación.",
+      }),
+    ).toBe("+ 200 USD  Actividad Cappa Park");
   });
 });
 
@@ -178,6 +221,25 @@ describe("texto real de mejoras", () => {
         y = doc.y + UPGRADE_ITEM_GAP;
       }
       expect(y).toBeGreaterThan(70 + LONG_UPGRADES.length * 22);
+    } finally {
+      await finish(doc);
+    }
+  });
+
+  it("no sangra cada párrafo con el ancho del código", async () => {
+    const doc = createDoc();
+    try {
+      doc.font("Helvetica-Bold").fontSize(10);
+      const oldIndent = doc.widthOfString("+ 155 USD (paseo-bosforo-con-almuerzo): ");
+      doc.font("Helvetica").fontSize(9);
+      const plain = doc.heightOfString(BOSFORO.description ?? "", { width: WIDTH, lineGap: 2 });
+      const indented = doc.heightOfString(BOSFORO.description ?? "", {
+        width: WIDTH,
+        lineGap: 2,
+        indent: oldIndent,
+      });
+      expect(oldIndent).toBeGreaterThan(180);
+      expect(plain).toBeLessThan(indented);
     } finally {
       await finish(doc);
     }

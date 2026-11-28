@@ -3,7 +3,8 @@ import type PDFDocument from "pdfkit";
 type PdfDoc = InstanceType<typeof PDFDocument>;
 
 export const UPGRADE_BOX_PADDING = 15;
-export const UPGRADE_ITEM_GAP = 8;
+export const UPGRADE_ITEM_GAP = 14;
+export const UPGRADE_PARAGRAPH_GAP = 3;
 export const UPGRADE_TITLE_GAP = 8;
 export const UPGRADE_LINE_GAP = 2;
 export const UPGRADE_PAGE_TOP = 80;
@@ -11,11 +12,13 @@ export const UPGRADE_PAGE_BOTTOM = 750;
 
 const PRICE_FONT_SIZE = 10;
 const BODY_FONT_SIZE = 9;
-const INCLUDED_FONT_SIZE = 10;
 const TITLE_FONT_SIZE = 12;
+const HEADING_LINE_GAP = 1;
+const HEADING_BODY_GAP = 5;
 const BOX_FILL = "#d4edfc";
 const BOX_STROKE = "#0891b2";
 const BOX_TEXT = "#0c4a6e";
+const BOX_RULE = "#7ec8dc";
 
 export type PlanUpgradeOption = {
   code?: string | null;
@@ -38,10 +41,9 @@ export type UpgradeSectionChunk = {
 };
 
 type UpgradeDrawItem = UpgradeLayoutItem & {
-  kind: "option" | "included";
-  priceLabel: string;
+  heading: string;
   body: string;
-  indent: number;
+  headingHeight: number;
 };
 
 const PDF_CHAR_REPLACEMENTS: Record<string, string> = {
@@ -68,61 +70,93 @@ export function pdfSafeText(value: string): string {
     .replace(/[^\n\r\t\u0020-\u00ff]/g, "");
 }
 
+/** El código es interno. En el PDF se lee el nombre, como en la cotización. */
+function readableUpgradeTitle(name: string): string {
+  const trimmed = name.replace(/\s+/g, " ").trim();
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(trimmed)) return trimmed;
+  return trimmed
+    .split("-")
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
 export function upgradePriceLabel(option: PlanUpgradeOption): string {
-  const priceStr = typeof option.price === "number" ? `+ ${option.price} USD` : `+ ${option.price}`;
-  const code = (option.code ?? "").trim();
-  const label = code ? `${priceStr} (${code}):` : `${priceStr}:`;
-  return pdfSafeText(label);
+  const numeric = typeof option.price === "number" ? option.price : Number(String(option.price).replace(/,/g, "").trim());
+  if (Number.isFinite(numeric) && String(option.price ?? "").trim() !== "") {
+    return `+ ${numeric.toLocaleString("en-US")} USD`;
+  }
+  const raw = pdfSafeText(String(option.price ?? "")).trim();
+  if (!raw) return "+ USD";
+  return raw.startsWith("+") ? raw : `+ ${raw}`;
+}
+
+export function upgradeTitle(option: PlanUpgradeOption): string {
+  return pdfSafeText(readableUpgradeTitle(option.name ?? ""));
+}
+
+/** Conserva los párrafos del texto y quita espacios que desalinean las líneas. */
+export function formatUpgradeDescription(value: string): string {
+  const safe = pdfSafeText(value).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const lines = safe.split("\n").map((line) => line.replace(/[ \t]+/g, " ").trim());
+  const kept: string[] = [];
+  let previousBlank = false;
+  for (const line of lines) {
+    if (!line) {
+      if (!kept.length || previousBlank) continue;
+      kept.push("");
+      previousBlank = true;
+      continue;
+    }
+    previousBlank = false;
+    kept.push(line);
+  }
+  if (kept[kept.length - 1] === "") kept.pop();
+  return kept.join("\n");
 }
 
 export function upgradeBodyText(option: PlanUpgradeOption): string {
-  const description = pdfSafeText(option.description?.trim() ?? "");
-  const name = pdfSafeText(option.name?.trim() ?? "");
-  return description || name;
+  const description = formatUpgradeDescription(option.description ?? "");
+  const title = upgradeTitle(option).replace(/\s+/g, " ").trim().toLowerCase();
+  const flat = description.replace(/\s+/g, " ").trim().toLowerCase();
+  if (!description || (title && flat === title)) return "";
+  return description;
+}
+
+export function upgradeHeading(option: PlanUpgradeOption): string {
+  const price = upgradePriceLabel(option);
+  const title = upgradeTitle(option);
+  return title ? `${price}  ${title}` : price;
 }
 
 export function includedUpgradeText(option: PlanUpgradeOption): string {
-  const name = pdfSafeText(option.name?.trim() ?? "") || "Mejora";
-  const priceNumber = Number(option.price);
-  const price = Number.isFinite(priceNumber)
-    ? `+ ${priceNumber.toLocaleString("en-US")} USD`
-    : `+ ${pdfSafeText(String(option.price))} USD`;
-  const description = pdfSafeText(option.description?.trim() ?? "");
-  const heading = `• ${name}  ${price}`;
+  const heading = upgradeHeading({ ...option, name: upgradeTitle(option) || option.name || "Mejora" });
+  const description = upgradeBodyText(option);
   return description ? `${heading}\n${description}` : heading;
 }
 
-export function upgradePriceIndent(doc: PdfDoc, priceLabel: string, width: number): number {
-  doc.font("Helvetica-Bold").fontSize(PRICE_FONT_SIZE);
-  const natural = doc.widthOfString(`${priceLabel} `);
-  if (natural >= width - 8) return Math.max(width - 24, 0);
-  return natural;
+function bodyTextOptions(width: number) {
+  return {
+    width,
+    align: "left" as const,
+    lineGap: UPGRADE_LINE_GAP,
+    paragraphGap: UPGRADE_PARAGRAPH_GAP,
+  };
 }
 
 function optionMetrics(doc: PdfDoc, option: PlanUpgradeOption, width: number) {
-  const priceLabel = upgradePriceLabel(option);
+  const heading = upgradeHeading(option);
   const body = upgradeBodyText(option);
-  const indent = upgradePriceIndent(doc, priceLabel, width);
-  if (!body) {
-    doc.font("Helvetica-Bold").fontSize(PRICE_FONT_SIZE);
-    return { priceLabel, body, indent, height: doc.currentLineHeight(true) };
-  }
+  doc.font("Helvetica-Bold").fontSize(PRICE_FONT_SIZE);
+  const headingHeight = doc.heightOfString(heading, { width, align: "left", lineGap: HEADING_LINE_GAP });
+  if (!body) return { heading, body, headingHeight, height: headingHeight };
   doc.font("Helvetica").fontSize(BODY_FONT_SIZE);
-  const height = doc.heightOfString(body, {
-    width,
-    lineGap: UPGRADE_LINE_GAP,
-    ...(indent > 0 ? { indent } : {}),
-  });
-  return { priceLabel, body, indent, height };
+  const bodyHeight = doc.heightOfString(body, bodyTextOptions(width));
+  return { heading, body, headingHeight, height: headingHeight + HEADING_BODY_GAP + bodyHeight };
 }
 
 export function measureUpgradeOptionHeight(doc: PdfDoc, option: PlanUpgradeOption, width: number): number {
   return optionMetrics(doc, option, width).height;
-}
-
-function measureIncludedHeight(doc: PdfDoc, text: string, width: number): number {
-  doc.font("Helvetica").fontSize(INCLUDED_FONT_SIZE);
-  return doc.heightOfString(text, { width, lineGap: UPGRADE_LINE_GAP });
 }
 
 export function measureUpgradeTitleBlock(doc: PdfDoc, title: string, width: number): number {
@@ -222,62 +256,39 @@ function drawUpgradeItem(
   width: number,
   color: string,
 ): void {
-  if (item.kind === "included") {
-    doc.fillColor(color).font("Helvetica").fontSize(INCLUDED_FONT_SIZE);
-    doc.text(item.body, x, y, { width, lineGap: UPGRADE_LINE_GAP });
-    return;
-  }
-
   doc.fillColor(color).font("Helvetica-Bold").fontSize(PRICE_FONT_SIZE);
-  doc.text(item.priceLabel, x, y, { lineBreak: false });
+  doc.text(item.heading, x, y, { width, align: "left", lineGap: HEADING_LINE_GAP });
   if (!item.body) {
-    doc.y = y + item.height;
     doc.x = x;
+    doc.y = y + item.height;
     return;
   }
   doc.fillColor(color).font("Helvetica").fontSize(BODY_FONT_SIZE);
-  doc.text(item.body, x, y, {
-    width,
-    lineGap: UPGRADE_LINE_GAP,
-    ...(item.indent > 0 ? { indent: item.indent } : {}),
-  });
+  doc.text(item.body, x, y + item.headingHeight + HEADING_BODY_GAP, bodyTextOptions(width));
+}
+
+function drawUpgradeDivider(doc: PdfDoc, x: number, y: number, width: number): void {
+  doc.save();
+  doc.strokeColor(BOX_RULE).lineWidth(0.8).moveTo(x, y).lineTo(x + width, y).stroke();
+  doc.restore();
 }
 
 function buildDrawItems(
   doc: PdfDoc,
   upgrades: PlanUpgradeOption[],
-  mode: "options" | "included",
+  _mode: "options" | "included",
   width: number,
 ): UpgradeDrawItem[] {
-  const items: UpgradeDrawItem[] = [];
-
-  upgrades.forEach((upgrade, index) => {
-    if (mode === "included") {
-      const body = includedUpgradeText(upgrade);
-      if (body === "•") return;
-      items.push({
-        id: `included-${index}`,
-        kind: "included",
-        priceLabel: "",
-        body,
-        indent: 0,
-        height: measureIncludedHeight(doc, body, width),
-      });
-      return;
-    }
-
+  return upgrades.map((upgrade, index) => {
     const metrics = optionMetrics(doc, upgrade, width);
-    items.push({
+    return {
       id: `option-${index}`,
-      kind: "option",
-      priceLabel: metrics.priceLabel,
+      heading: metrics.heading,
       body: metrics.body,
-      indent: metrics.indent,
+      headingHeight: metrics.headingHeight,
       height: metrics.height,
-    });
+    };
   });
-
-  return items;
 }
 
 export function renderPlanUpgradesBox(
@@ -336,14 +347,16 @@ export function renderPlanUpgradesBox(
 
     const byId = new Map(items.map((item) => [item.id, item]));
     let shift = 0;
-    for (const placed of chunk.items) {
+    chunk.items.forEach((placed, itemIndex) => {
       const item = byId.get(placed.id);
-      if (!item) continue;
+      if (!item) return;
       const y = placed.y + shift;
-      drawUpgradeItem(doc, item, args.leftMargin + padding, y, innerWidth, BOX_TEXT);
+      const x = args.leftMargin + padding;
+      if (itemIndex > 0) drawUpgradeDivider(doc, x, y - UPGRADE_ITEM_GAP / 2, innerWidth);
+      drawUpgradeItem(doc, item, x, y, innerWidth, BOX_TEXT);
       const used = doc.y - y;
       if (used > item.height + 0.75) shift += used - item.height;
-    }
+    });
 
     bottom = Math.max(doc.y, chunk.boxY + chunk.boxHeight);
   }
